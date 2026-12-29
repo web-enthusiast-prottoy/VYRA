@@ -16,7 +16,7 @@ final class Glass {
     private final Shader[] colors={
         gradient(0xffbb97ff,0xff6744ed),gradient(0xff96ebff,0xff1271ed),
         gradient(0xffffe58e,0xfff6a813),gradient(0xff79e9ff,0xff1159eb),
-        gradient(0xff475170,0xff0d1022)};
+        gradient(0xff475170,0xff0d1022),gradient(0xff56edd6,0xff008e98)};
     private float width,height;
 
     Glass(Resources res){
@@ -96,6 +96,11 @@ final class Glass {
                     path.rewind();path.moveTo(0,-15);path.lineTo(4,0);path.lineTo(-4,0);path.close();
                     c.drawPath(path,paint);c.rotate(180);
                 }
+                break;
+            case 5:
+                paint.setStyle(Paint.Style.FILL);
+                for(int i=-1;i<=1;i+=2)for(int j=-1;j<=1;j+=2)
+                    c.drawRoundRect(i*7-5,j*7-5,i*7+5,j*7+5,3,3,paint);
                 break;
             case 4:
                 paint.setStyle(Paint.Style.FILL);c.drawCircle(0,0,19,paint);

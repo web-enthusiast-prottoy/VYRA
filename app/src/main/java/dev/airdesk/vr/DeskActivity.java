@@ -30,6 +30,7 @@ public final class DeskActivity extends Activity implements SensorEventListener 
     private String code;
     private MacLink link;
     WebView web;
+    AppDeck apps;
     private int generation;
 
     @Override public void onCreate(Bundle state){
@@ -39,6 +40,7 @@ public final class DeskActivity extends Activity implements SensorEventListener 
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff0d1828);
         desk=new Desk(this,prefs);
+        apps=new AppDeck(this,root,desk);
         root.addView(desk,new FrameLayout.LayoutParams(-1,-1));
         setContentView(root);
         sensors=getSystemService(SensorManager.class);
@@ -114,7 +116,12 @@ public final class DeskActivity extends Activity implements SensorEventListener 
         if(web!=null) web.onPause();
         super.onPause();
     }
+    @Override protected void onStop(){
+        apps.close();
+        super.onStop();
+    }
     @Override protected void onDestroy(){
+        apps.destroy();
         if(web!=null){ root.removeView(web);web.destroy(); }
         super.onDestroy();
     }
@@ -124,7 +131,9 @@ public final class DeskActivity extends Activity implements SensorEventListener 
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
-        else if(desk!=null) desk.cancel();
+        // A pointer down can transfer focus to the embedded app immediately.
+        // Cancelling here breaks long presses and drags. onPause always cancels.
+        else if(desk!=null && (apps==null || !apps.running())) desk.cancel();
     }
 
     @Override public void onSensorChanged(SensorEvent event){
@@ -207,6 +216,24 @@ public final class DeskActivity extends Activity implements SensorEventListener 
                 });
     }
 
+    private void styleSheet(AlertDialog dialog){
+        int pad=(int)(24*getResources().getDisplayMetrics().density);
+        GradientDrawable sheet=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xf2383959,0xf51b203b});
+        sheet.setCornerRadius(pad);
+        sheet.setStroke(Math.max(1,pad/24),0x54ffffff);
+        dialog.getWindow().setBackgroundDrawable(sheet);
+        dialog.getWindow().setDimAmount(0.36f);
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+    void showSheet(AlertDialog.Builder builder){
+        AlertDialog dialog=builder.create();
+        styleSheet(dialog);
+        dialog.show();
+        for(int id:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL})
+            dialog.getButton(id).setAllCaps(false);
+    }
+
     private void edit(String title,String description,String initial,int input,int limit,
                       java.util.function.Consumer<String> accept){
         EditText field=new EditText(this);
@@ -232,13 +259,7 @@ public final class DeskActivity extends Activity implements SensorEventListener 
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setMessage(description)
                 .setView(container).setNegativeButton("Cancel",null)
                 .setPositiveButton(limit==8?"Connect":limit==500?"Save":"Open",null).create();
-        GradientDrawable sheet=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xf2383959,0xf51b203b});
-        sheet.setCornerRadius(pad);
-        sheet.setStroke(Math.max(1,pad/24),0x54ffffff);
-        dialog.getWindow().setBackgroundDrawable(sheet);
-        dialog.getWindow().setDimAmount(0.36f);
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        styleSheet(dialog);
         dialog.setOnShowListener(d->{
             android.widget.Button submit=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
             submit.setTextColor(0xffcfdaff);

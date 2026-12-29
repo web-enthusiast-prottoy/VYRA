@@ -8,6 +8,19 @@ A local Android VR workspace with a native macOS screen companion. The standard 
 
 VYRA keeps the earlier AirDesk app identifiers, settings, and USB protocol. To upgrade a development build, use the same signing key. The Mac companion is locally signed and macOS may ask for permission again after an update.
 
+## Android apps in VR · experimental
+
+![VYRA app launcher](docs/apps.png)
+
+Use one installed Android app at a time in a floating panel, including in [headset mode](docs/apps-headset.png). No Mac or cable is needed. This feature requires Android 11+, a compatible phone, and [Shizuku 13 or newer](https://shizuku.rikka.app/download/) in ADB mode. The rest of VYRA works without Shizuku.
+
+1. Install VYRA and Shizuku. In Shizuku, follow the [wireless debugging setup](https://shizuku.rikka.app/guide/setup/) on a trusted Wi-Fi network. Pair Shizuku with your phone, start it and check that it is running. Repeat the start step after a reboot.
+2. Open **VYRA → Apps** in single view and choose an app. Read the disclosure and approve the Shizuku request only if you trust the installed VYRA build. Shizuku grants broad shell privileges. VYRA uses these to create the display and route gestures to it. Access can be revoked from Shizuku’s authorized apps list. Turn off wireless debugging when finished.
+3. Tap or point and pinch. Hold and move to drag or scroll. **Back** goes back within the app. **Close** returns to the app grid. **Headset** shows the same live app in both eyes. Switch pages with the arrows and resize with **− / +**.
+4. Save work before leaving the panel. Switching tools, closing the app, or putting VYRA in the background tears down the app display. A task may close when this happens.
+
+Android or the app can block secondary displays, open an existing task on the phone or leave the panel blank. If this happens, choose **Close** and try another app. Use single view for system prompts. Protected video, keyboards, multi-touch and apps that need the same camera may be unavailable. The app grid lists launcher entries, which do not guarantee compatibility. Avoid sensitive apps in this experimental development build.
+
 ## Start here
 
 1. [Build the project](#build-from-source), then install `app/build/outputs/apk/debug/app-debug.apk` on an ARM64 Android 9+ phone. The APK is signed for development. A physical device was not used in these tests.

@@ -19,6 +19,8 @@ The original pc/Link.java declares native methods and its computer connection re
 | Window placement, overlays, eye offsets and touch | app/src/main/java/dev/airdesk/vr/Desk.java |
 | Sensors, permissions, browser, notes, pairing | app/src/main/java/dev/airdesk/vr/DeskActivity.java |
 | HTTP polling and input dispatch | app/src/main/java/dev/airdesk/vr/MacLink.java |
+| Android app grid, rendering and permission flow | Desk.java and AppDeck.java |
+| App display and gesture routing | AppDisplayService.java and app/src/main/aidl/dev/airdesk/vr/IAppDisplay.aidl |
 | Display selection and user consent | mac/App.swift |
 | JPEG quality, frame size and capture rate | mac/Capture.swift and mac/App.swift |
 | HTTP protocol and pointer events | mac/Server.swift and mac/Input.swift |
@@ -29,6 +31,14 @@ The original pc/Link.java declares native methods and its computer connection re
 The wallpaper uses a cached low-resolution copy for the frosted surfaces. Live preview uses translucent overlays so the UI never copies a camera frame to blur it. Single-view transitions take 200 ms when system animation is enabled. Headset mode skips the transition. The controls stay in view when the floating panel is pinned. Android redraws on input, sensor updates while pinned, new frames and clock changes. The Web panel has its own refresh timer. The Mac companion uses NSVisualEffectView. Its [idle preview](mac.png) is an offscreen render, so system window decorations and blur can differ on a live display.
 
 The Android IDs, Mac bundle ID and X-AirDesk-Control response header are preserved for compatibility. The Mac build copies both images into the app bundle. The browser requests them under the same session path as the viewer.
+
+### Android apps
+
+Android [limits activity launches on virtual displays](https://source.android.com/docs/core/display/multi_display/activity-launch). The Apps feature uses a non-daemon [Shizuku UserService](https://github.com/RikkaApps/Shizuku-API) in ADB mode. The API and provider dependencies are version 13.1.5. Android 11 is the minimum for this path. The main workspace retains its Android 9 minimum.
+
+AppDeck queries only launcher activities, builds icons on a worker thread, and starts the chosen activity with ActivityOptions after Android checks the requested display. The service creates a 1152 × 720 non-secure, own-content-only display. Desk draws its TextureView into both eyes. The service validates the VYRA UID, accepts normalized single-pointer events and Back, and assigns the display ID internally. It exposes no generic shell command interface. Destroying the display also removes its content. Root mode is unsupported. The service relies on platform interfaces that can differ by OS version or vendor.
+
+For an end-to-end check on a dedicated Android test device, start Shizuku and open Apps. Confirm that dismissing the grant leaves the rest of the workspace usable. Select Clock, authorize, select Timer, switch to Headset and press a different digit in each eye. Verify that both views agree. Close Clock, open Files and test Back. Drag a scrollable list in Settings without changing settings. Leave VYRA and verify that `adb shell dumpsys display` has no active VYRA Apps display. Revoke test access in Shizuku afterwards.
 
 ### Capture and transport
 
@@ -41,6 +51,8 @@ The Mac captures one display via [Apple ScreenCaptureKit](https://developer.appl
 For a given eight-digit code, GET /CODE/ serves the browser UI, GET /CODE/status gives session status and GET /CODE/frame.jpg supplies the most recent JPEG with an ETag. Input uses POST /CODE/input?type=click&x=0.5&y=0.5 or down/move/up, scroll with dy, or key with an allowlisted navigation key. Input is off by default. The server releases a held mouse button after two seconds without an update. Capture targets 30 Hz and up to 1440 pixels on the long edge. Android fetches at most 20 frames/s. These are limits, not measured rates.
 
 ## What was tested
+
+The Apps panel was tested on an API 36 ARM64 emulator with Shizuku 13.6.0. Google Clock, Files and Settings opened in the panel. Both eyes accepted taps on the same timer, a stopwatch updated live, a long press showed a tooltip and Settings accepted a scroll. The camera preview ran alongside Clock. Returning home released the display. Physical gestures, other Android versions, vendor restrictions and keyboard behavior need device testing.
 
 The redesign was checked in the Android emulator and with a synthetic frame from the Swift server. An incomplete code kept the pairing dialog open. Completing it connected in view-only mode. The viewer script passed syntax checking and both image routes returned the expected content types. The browser interaction checks below predate the visual redesign.
 
@@ -69,4 +81,4 @@ mac/.build/bridge
 
 ## Boundaries
 
-One active floating panel and one hand. Head pinning uses angular sensor changes. There is no visual room map, positional tracking, lens distortion mesh or separate stereoscopic depth camera. The headset repeats the same video with adjustable horizontal alignment. The Web panel is a basic WebView, with no guarantee of protected video playback, login, or keyboard behavior. Native Mac interaction supports click, drag and scroll. The browser viewer additionally provides navigation keys. There is no external Android app hosting, translation, game, voice typing, cinema, recorder, or multilingual UI. Live ScreenCaptureKit permission, macOS control, tracking quality, loss behavior and thermal performance require hardware validation.
+One active floating panel and one hand. Head pinning uses angular sensor changes. There is no visual room map, positional tracking, lens distortion mesh or separate stereoscopic depth camera. The headset repeats the same video with adjustable horizontal alignment. The Web panel is a basic WebView, with no guarantee of protected video playback, login, or keyboard behavior. Native Mac interaction supports click, drag and scroll. The browser viewer additionally provides navigation keys. There is no translation, game, voice typing, cinema, recorder, or multilingual UI. Live ScreenCaptureKit permission, macOS control, tracking quality, loss behavior and thermal performance require hardware validation.
