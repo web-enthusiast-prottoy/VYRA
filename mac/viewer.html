@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#080b10">
+  <title>VYRA</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px/1.4 -apple-system, system-ui, sans-serif;
+      color: #f5f7fb;
+      background: #080b10;
+      --accent: #c4d5ff;
+      --muted: #e3e6f6;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      touch-action: none;
+      cursor: default;
+    }
+    canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .scrolling canvas { cursor: ns-resize; }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border: 0;
+      border-radius: 14px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-weight: 550;
+      min-height: 46px;
+      min-width: 46px;
+      padding: 0 12px;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      button { transition: background-color 140ms ease, transform 150ms ease; }
+      button:active:enabled { transform: scale(.95); }
+    }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    button:disabled { color: #77808e; cursor: default; }
+    button:active:enabled, button[aria-pressed="true"] { background: #646fc96b; color: var(--accent); }
+    @media (hover: hover) {
+      button:hover:enabled { background: #ffffff1a; }
+    }
+    #waiting {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      text-align: center;
+      padding: 24px;
+      background: linear-gradient(#14152d22, #070a2366), url("dusk.jpg") center/cover, #191e32;
+    }
+    .mark {
+      height: clamp(53px, 21vh, 104px);
+      background: url("prism.png") center/contain no-repeat;
+    }
+    h1 { margin: 12px 0 6px; font-size: 30px; font-weight: 720; letter-spacing: .04em; }
+    #waiting section { padding: clamp(14px, 6vh, 34px); width: min(380px, 88vw); }
+    p { margin: 0; color: var(--muted); }
+    .dock {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: max(14px, env(safe-area-inset-bottom));
+      display: grid;
+      justify-items: center;
+      gap: 10px;
+      width: min(420px, 96vw);
+      pointer-events: none;
+    }
+    .dock > * { pointer-events: auto; }
+    .panel {
+      background: linear-gradient(155deg, #373b59d9, #10142ce8);
+      -webkit-backdrop-filter: blur(20px) saturate(150%);
+      backdrop-filter: blur(20px) saturate(150%);
+      border: 1px solid #ffffff45;
+      box-shadow: inset 0 1px 0 #ffffff19, 0 8px 30px #05092445;
+      border-radius: 25px;
+      padding: 5px;
+    }
+    #toolbar {
+      display: flex;
+      gap: 2px;
+      max-width: 100%;
+      font-size: 14px;
+    }
+    #status { white-space: nowrap; }
+    #status::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #e3e6f6;
+    }
+    .enabled #status::before { background: var(--accent); box-shadow: 0 0 10px #c4d5ff4d; }
+    #scroll::before { content: "↕"; font-size: 20px; line-height: 1; }
+    #hide { font-size: 22px; font-weight: 400; }
+    #full[aria-pressed="true"] { background: transparent; color: inherit; }
+    .expand {
+      width: 19px;
+      height: 19px;
+      position: relative;
+      border: 2px solid currentColor;
+      border-radius: 3px;
+    }
+    .expand::before, .expand::after {
+      content: "";
+      position: absolute;
+      background: #13171f;
+      inset: 4px -2px;
+    }
+    .expand::after { inset: -2px 4px; }
+    #full[aria-pressed="true"] .expand { border-style: dashed; }
+    #handle {
+      width: 80px;
+      min-height: 36px;
+      margin-bottom: -12px;
+    }
+    #handle::before {
+      content: "";
+      width: 46px;
+      height: 6px;
+      border-radius: 6px;
+      background: #f4f6f9c9;
+      box-shadow: 0 0 0 1px #15191fb0, 0 1px 7px #0009;
+    }
+    #help, #notice { padding: 14px 18px; text-align: center; font-size: 14px; }
+    #help p { margin-top: 5px; }
+    #notice { pointer-events: none; }
+    #keyboard {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      width: 100%;
+      gap: 4px;
+    }
+    #keyboard button { background: #ffffff1c; font-size: 14px; padding: 0 6px; }
+    #keyboard button:active { color: var(--accent); }
+    #keyboard .wide { grid-column: span 2; }
+    @media (max-width: 395px), (max-height: 340px) {
+      #toolbar button { padding: 0 7px; }
+      .dock { gap: 5px; }
+    }
+    @media (max-width: 350px) {
+      #scroll .label { display: none; }
+      #toolbar button { min-width: 40px; }
+    }
+    @media (max-height: 340px) {
+      .dock { bottom: 5px; }
+      button { min-height: 39px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="screen" tabindex="0" aria-label="Mac desktop" hidden></canvas>
+  <main id="waiting">
+    <section class="panel">
+    <div class="mark" aria-hidden="true"></div>
+    <h1>VYRA</h1>
+    <p id="message" role="status">Connecting to your Mac…</p>
+    </section>
+  </main>
+  <div class="dock" id="dock" hidden>
+    <div id="notice" class="panel" role="status" hidden></div>
+    <div id="help" class="panel" hidden>
+      <strong id="helpTitle">Mac controls</strong>
+      <p id="helpText"></p>
+    </div>
+    <div id="keyboard" class="panel" role="group" aria-label="Mac keys" hidden>
+      <button data-key="Escape">Esc</button>
+      <button data-key="Tab">Tab</button>
+      <button data-key="ArrowUp" aria-label="Up">↑</button>
+      <button data-key="Backspace">Delete</button>
+      <button data-key="Enter">Return</button>
+      <button data-key="ArrowLeft" aria-label="Left">←</button>
+      <button data-key="ArrowDown" aria-label="Down">↓</button>
+      <button data-key="ArrowRight" aria-label="Right">→</button>
+      <button class="wide" data-key="Space">Space</button>
+      <button class="wide" id="closeKeys">Done</button>
+    </div>
+    <div id="toolbar" class="panel" role="toolbar" aria-label="VYRA controls">
+      <button id="status" aria-live="polite" aria-controls="help" aria-expanded="false">View only</button>
+      <button id="scroll" aria-label="Swipe to scroll" aria-pressed="false" disabled><span class="label">Scroll</span></button>
+      <button id="keys" aria-label="Mac keys" aria-controls="keyboard" aria-expanded="false" disabled><span class="label">Keys</span></button>
+      <button id="full" aria-label="Fullscreen" aria-pressed="false"><span class="expand" aria-hidden="true"></span></button>
+      <button id="hide" aria-label="Hide controls">×</button>
+    </div>
+    <button id="handle" aria-label="Show controls" hidden></button>
+  </div>
+  <script>
+    'use strict';
+
+    const element = id => document.getElementById(id);
+    const screen = element('screen');
+    const context = screen.getContext('2d', { alpha: false });
+    const dock = element('dock');
+    const toolbar = element('toolbar');
+    const handle = element('handle');
+    const keyboard = element('keyboard');
+    const help = element('help');
+    const statusButton = element('status');
+    const scrollButton = element('scroll');
+    const keysButton = element('keys');
+    const fullButton = element('full');
+    const notice = element('notice');
+    const message = element('message');
+    const waiting = element('waiting');
+    const queue = [];
+    let enabled = false;
+    let scrolling = false;
+    let hideTimer;
+    let noticeTimer;
+
+    function notify(text) {
+      clearTimeout(noticeTimer);
+      notice.textContent = text;
+      notice.hidden = false;
+      noticeTimer = setTimeout(() => { notice.hidden = true; }, 3000);
+    }
+
+    function showPanel(panel) {
+      help.hidden = panel !== help;
+      keyboard.hidden = panel !== keyboard;
+      statusButton.setAttribute('aria-expanded', !help.hidden);
+      keysButton.setAttribute('aria-expanded', !keyboard.hidden);
+    }
+
+    function hideControls() {
+      showPanel(null);
+      toolbar.hidden = true;
+      handle.hidden = false;
+      if (dock.contains(document.activeElement)) screen.focus();
+    }
+
+    function scheduleHide() {
+      clearTimeout(hideTimer);
+      if (!scrolling && keyboard.hidden && help.hidden && !toolbar.matches(':focus-within')) {
+        hideTimer = setTimeout(hideControls, 3500);
+      }
+    }
+
+    function showControls() {
+      toolbar.hidden = false;
+      handle.hidden = true;
+      scheduleHide();
+    }
+
+    function setScrollMode(active) {
+      scrolling = active;
+      document.body.classList.toggle('scrolling', active);
+      scrollButton.setAttribute('aria-pressed', active);
+    }
+
+    function setEnabled(active) {
+      if (enabled === active) return;
+      enabled = active;
+      dock.classList.toggle('enabled', active);
+      statusButton.textContent = active ? 'Control on' : 'View only';
+      scrollButton.disabled = keysButton.disabled = !active;
+      if (!active) {
+        queue.length = 0;
+        finishPointer();
+        setScrollMode(false);
+        showPanel(null);
+      }
+      showControls();
+    }
+
+    handle.onclick = event => {
+      showControls();
+      if (!event.detail) statusButton.focus();
+    };
+    element('hide').onclick = hideControls;
+    toolbar.onpointerenter = () => clearTimeout(hideTimer);
+    toolbar.onpointerleave = scheduleHide;
+    toolbar.onfocusout = scheduleHide;
+    toolbar.onpointerdown = () => clearTimeout(hideTimer);
+    toolbar.onclick = event => {
+      if (event.detail && document.activeElement instanceof HTMLButtonElement) {
+        document.activeElement.blur();
+      }
+      scheduleHide();
+    };
+    statusButton.onclick = () => {
+      element('helpTitle').textContent = enabled ? 'Mac controls' : 'View only';
+      element('helpText').textContent = enabled
+        ? 'Tap to click. Drag to move items. Use the wheel or turn on Scroll and swipe vertically.'
+        : 'Enable control on your Mac to use the pointer and keys.';
+      showPanel(help.hidden ? help : null);
+    };
+    scrollButton.onclick = () => {
+      showPanel(null);
+      setScrollMode(!scrolling);
+    };
+    keysButton.onclick = event => {
+      setScrollMode(false);
+      showPanel(keyboard.hidden ? keyboard : null);
+      if (!event.detail && !keyboard.hidden) keyboard.querySelector('button').focus();
+    };
+    element('closeKeys').onclick = event => {
+      showPanel(null);
+      if (!event.detail) keysButton.focus();
+      scheduleHide();
+    };
+    fullButton.hidden = !document.fullscreenEnabled;
+    fullButton.onclick = async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch {
+        notify('Fullscreen is unavailable in this browser.');
+      }
+    };
+    document.onfullscreenchange = () => {
+      fullButton.setAttribute('aria-pressed', !!document.fullscreenElement);
+      fullButton.setAttribute('aria-label', document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen');
+    };
+
+    // Only one frame request and decode can be active. Revalidate unchanged images with the Mac.
+    let frameRequest;
+    let pollTimer;
+    let etag;
+    let failures = 0;
+    let expired = false;
+
+    function waitingFor(text) {
+      setEnabled(false);
+      screen.hidden = dock.hidden = true;
+      waiting.hidden = false;
+      message.textContent = text;
+      etag = null;
+    }
+
+    async function poll() {
+      if (document.hidden || expired || frameRequest) return;
+      const request = new AbortController();
+      frameRequest = request;
+      const timeout = setTimeout(() => request.abort(), 4000);
+      const start = performance.now();
+      let delay = 500;
+      try {
+        const response = await fetch('frame.jpg', {
+          cache: 'no-store',
+          signal: request.signal,
+          headers: etag ? { 'If-None-Match': etag } : {}
+        });
+        if (frameRequest !== request) return;
+        if (response.status === 503) {
+          waitingFor('Waiting for screen capture on your Mac…');
+        } else if ([401, 403, 404, 410].includes(response.status)) {
+          expired = true;
+          waitingFor('Session ended. Start sharing on your Mac and open the link with your new code.');
+        } else {
+          if (response.status === 200) {
+            const frame = await createImageBitmap(await response.blob());
+            try {
+              if (frameRequest !== request) return;
+              if (screen.width !== frame.width || screen.height !== frame.height) {
+                screen.width = frame.width;
+                screen.height = frame.height;
+              }
+              context.drawImage(frame, 0, 0);
+              etag = response.headers.get('ETag');
+            } finally {
+              frame.close();
+            }
+          } else if (response.status !== 304 || !etag) {
+            throw new Error('Frame unavailable');
+          }
+          if (screen.hidden) {
+            waiting.hidden = true;
+            screen.hidden = dock.hidden = false;
+            showControls();
+          }
+          setEnabled(response.headers.get('X-AirDesk-Control') === 'on');
+          delay = Math.max(0, 1000 / 30 - (performance.now() - start));
+        }
+        failures = 0;
+      } catch {
+        if (frameRequest !== request) return;
+        waitingFor('Reconnecting to your Mac…');
+        delay = Math.min(3000, 250 * 2 ** failures++);
+      } finally {
+        clearTimeout(timeout);
+        if (frameRequest === request) {
+          frameRequest = null;
+          if (!expired) pollTimer = setTimeout(poll, delay);
+        }
+      }
+    }
+
+    // Send inputs in order, combining pending motion without dropping a press or release.
+    let sending = false;
+    function send(type, data) {
+      if (!enabled && type !== 'up') return;
+      const last = queue[queue.length - 1];
+      if (last && last.type === type && (type === 'move' || type === 'scroll')) {
+        if (type === 'scroll') data.dy = Math.max(-1200, Math.min(1200, data.dy + last.data.dy));
+        last.data = data;
+      } else {
+        queue.push({ type, data });
+      }
+      if (!sending) sendQueued();
+    }
+
+    async function sendQueued() {
+      sending = true;
+      while (queue.length) {
+        const { type, data } = queue.shift();
+        const query = new URLSearchParams({ type, ...data });
+        const request = new AbortController();
+        const timeout = setTimeout(() => request.abort(), 1500);
+        try {
+          const response = await fetch('input?' + query, {
+            method: 'POST', cache: 'no-store', signal: request.signal,
+            keepalive: type === 'up'
+          });
+          if (response.status === 403) {
+            queue.length = 0;
+            setEnabled(false);
+            notify('Enable control on your Mac to send input.');
+          } else if (!response.ok) {
+            throw new Error('Input rejected');
+          }
+        } catch {
+          queue.length = 0;
+          finishPointer();
+          notify('Input interrupted. Try again.');
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+      sending = false;
+    }
+
+    // Match the canvas's object-fit: contain rectangle, excluding the letterbox bars.
+    function point(event, clamp) {
+      const rect = screen.getBoundingClientRect();
+      const scale = Math.min(rect.width / screen.width, rect.height / screen.height);
+      const width = screen.width * scale;
+      const height = screen.height * scale;
+      const x = (event.clientX - rect.left - (rect.width - width) / 2) / width;
+      const y = (event.clientY - rect.top - (rect.height - height) / 2) / height;
+      if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
+      return {
+        x: Math.max(0, Math.min(1, x)).toFixed(5),
+        y: Math.max(0, Math.min(1, y)).toFixed(5)
+      };
+    }
+
+    let pointer;
+    function finishPointer(event) {
+      if (!pointer || (event && event.pointerId !== pointer.id)) return;
+      const current = pointer;
+      pointer = null;
+      clearInterval(current.renew);
+      if (current.dragging) {
+        send('up', event?.type === 'pointerup' ? point(event, true) : current.last);
+      } else if (event?.type === 'pointerup' && !current.scroll) {
+        send('click', current.start);
+      }
+      if (screen.hasPointerCapture(current.id)) screen.releasePointerCapture(current.id);
+    }
+
+    screen.onpointerdown = event => {
+      if (!event.isPrimary || event.button !== 0 || pointer) return;
+      const start = point(event, false);
+      if (!help.hidden || !keyboard.hidden) {
+        showPanel(null);
+        scheduleHide();
+        return;
+      }
+      if (!start || !enabled) {
+        showControls();
+        return;
+      }
+      screen.focus({ preventScroll: true });
+      screen.setPointerCapture(event.pointerId);
+      pointer = {
+        id: event.pointerId, start, last: start, scroll: scrolling,
+        x: event.clientX, y: event.clientY, dragging: false
+      };
+    };
+    screen.onpointermove = event => {
+      if (!pointer || event.pointerId !== pointer.id) return;
+      const position = point(event, true);
+      if (pointer.scroll) {
+        const dy = Math.round(pointer.y - event.clientY);
+        if (dy) {
+          send('scroll', { ...position, dy: Math.max(-1200, Math.min(1200, dy)) });
+          pointer.y = event.clientY;
+        }
+        return;
+      }
+      if (!pointer.dragging) {
+        const distance = Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y);
+        if (distance < (event.pointerType === 'mouse' ? 4 : 9)) return;
+        pointer.dragging = true;
+        send('down', pointer.start);
+        // Renew the Mac drag lease if the hand pauses while holding an item.
+        pointer.renew = setInterval(() => send('move', pointer.last), 900);
+      }
+      pointer.last = position;
+      send('move', position);
+    };
+    screen.onpointerup = screen.onpointercancel = screen.onlostpointercapture = finishPointer;
+    screen.oncontextmenu = event => event.preventDefault();
+    screen.addEventListener('wheel', event => {
+      const position = point(event, false);
+      if (!enabled || !position || !event.deltaY || pointer || event.ctrlKey) return;
+      event.preventDefault();
+      const scale = [1, 16, screen.clientHeight][event.deltaMode] || 1;
+      const dy = Math.round(event.deltaY * scale);
+      if (dy) send('scroll', { ...position, dy: Math.max(-1200, Math.min(1200, dy)) });
+    }, { passive: false });
+
+    const keyNames = new Set();
+    for (const button of keyboard.querySelectorAll('[data-key]')) {
+      const key = button.dataset.key;
+      keyNames.add(key);
+      button.onclick = () => send('key', { key });
+    }
+    document.onkeydown = event => {
+      if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+      if (event.key === 'Escape' && (!help.hidden || !keyboard.hidden || scrolling)) {
+        showPanel(null);
+        setScrollMode(false);
+        showControls();
+        return;
+      }
+      if (!enabled || event.target instanceof HTMLButtonElement || pointer) return;
+      if (event.key === 'Tab' && (event.target !== screen || event.shiftKey)) return;
+      const key = event.key === ' ' ? 'Space' : event.key;
+      if (keyNames.has(key)) {
+        event.preventDefault();
+        send('key', { key });
+      }
+    };
+
+    function pause() {
+      clearTimeout(pollTimer);
+      frameRequest?.abort();
+      frameRequest = null;
+      waitingFor('Connecting to your Mac…');
+    }
+    window.onblur = () => finishPointer();
+    window.onpagehide = pause;
+    window.onpageshow = poll;
+    document.onvisibilitychange = () => document.hidden ? pause() : poll();
+  </script>
+</body>
+</html>
