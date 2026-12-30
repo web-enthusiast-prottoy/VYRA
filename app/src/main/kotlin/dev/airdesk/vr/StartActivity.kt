@@ -35,7 +35,13 @@ class StartActivity : ComponentActivity() {
     private lateinit var list: LinearLayout
     private var savePc: (() -> Unit)? = null
     private var updateStatus: GitHubUpdater.Status = GitHubUpdater.Status.Idle
-    private val expanded = mutableSetOf<String>()
+    private val art = SettingsArt()
+    private var intro: LaunchIntro? = null
+    private lateinit var scroll: ScrollView
+    private var tab = 1
+    private var stereo = true
+    private val tabs = listOf("Hands" to "hand", "Headset" to "head", "Workspace" to "desk",
+        "Tracking" to "focus", "Updates" to "stats")
 
     private var pendingStereo = true
     private val launchCameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -72,16 +78,18 @@ class StartActivity : ComponentActivity() {
         super.onCreate(state)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         prefs = Prefs(this)
+        tab = state?.getInt("tab", 1) ?: 1
+        stereo = state?.getBoolean("stereo", prefs.stereo) ?: prefs.stereo
 
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(list, MATCH_PARENT, WRAP_CONTENT)
             setOnApplyWindowInsetsListener { _, insets ->
                 if (Build.VERSION.SDK_INT >= 30) {
                     val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                    list.setPadding(bars.left + dp(20), bars.top + dp(18), bars.right + dp(20), bars.bottom + dp(28))
+                    list.setPadding(bars.left + dp(20), bars.top + dp(8), bars.right + dp(20), bars.bottom + dp(8))
                 } else {
                     @Suppress("DEPRECATION")
                     list.setPadding(
@@ -96,18 +104,13 @@ class StartActivity : ComponentActivity() {
         }
 
         rootFrame = FrameLayout(this).apply {
-            background = GlassUi.backdropDrawable()
+            background = StartupBackdrop(context)
             addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         setContentView(rootFrame)
 
-        if (state == null) {
-            lateinit var splash: LaunchSplashView
-            splash = LaunchSplashView(this) {
-                rootFrame.removeView(splash)
-            }
-            rootFrame.addView(splash, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            splash.start()
+        if (state == null && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            intro = LaunchIntro(rootFrame) { intro = null }.also { it.show() }
         }
 
         if (ShellClient.supported()) {
@@ -129,12 +132,20 @@ class StartActivity : ComponentActivity() {
         render()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("tab", tab)
+        outState.putBoolean("stereo", stereo)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onPause() {
+        intro?.dismiss()
         super.onPause()
         savePc?.invoke()
     }
 
     override fun onDestroy() {
+        intro?.dismiss()
         if (ShellClient.supported()) {
             Shizuku.removeBinderReceivedListener(binderReady)
             Shizuku.removeBinderDeadListener(binderDead)
@@ -147,124 +158,181 @@ class StartActivity : ComponentActivity() {
         savePc?.invoke()
         savePc = null
         list.removeAllViews()
+        val wide = resources.configuration.screenWidthDp >= 570 &&
+            resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
+        list.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        list.gravity = Gravity.CENTER
+        val clock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+        }
+        val brand = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(ImageView(context).apply { setImageResource(R.drawable.prism) }, dp(32), dp(32))
+            addView(label("VYRA", 16f, 650, TEXT).apply {
+                letterSpacing = .17f
+                setPadding(dp(8), 0, 0, 0)
+            })
+        }
+        clock.addView(brand)
+        clock.addView(android.widget.TextClock(this).apply {
+            textSize = if (wide) 72f else 48f
+            setTextColor(TEXT)
+            letterSpacing = -.055f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL)
+            includeFontPadding = false
+            setShadowLayer(12f, 0f, 2f, 0x99081026.toInt())
+        })
+        clock.addView(android.widget.TextClock(this).apply {
+            format12Hour = "EEEE, MMMM d"
+            format24Hour = format12Hour
+            gravity = Gravity.CENTER
+            setTextColor(TEXT)
+            textSize = 16f
+            setShadowLayer(8f, 0f, 2f, 0x99081026.toInt())
+        })
+        clock.addView(actionPill("Open workspace  →") { enter(stereo) }.apply {
+            setPadding(dp(18), 0, dp(18), 0)
+            minimumHeight = dp(48)
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+        list.addView(clock, LinearLayout.LayoutParams(if (wide) 0 else MATCH_PARENT, WRAP_CONTENT,
+            if (wide) .36f else 0f))
 
-        // Centered max-width container so landscape & tablets remain clean and balanced
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        val maxColW = minOf(resources.displayMetrics.widthPixels - dp(40), dp(460))
-        list.addView(
-            column,
-            LinearLayout.LayoutParams(maxColW.coerceAtLeast(dp(280)), WRAP_CONTENT).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            },
-        )
-
-        addTopBar(column)
-        addHeroPod(column)
-        addActiveUpdateBanner(column)
-        addCategorizedSettings(column)
-
-        column.addView(
-            label("VYRA v${BuildConfig.VERSION_NAME} · Select Exit or Back in VR to return", 12f, 400, TEXT_MUTED).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(10), dp(8), dp(4))
-            },
-        )
-    }
-
-    private fun addTopBar(parent: LinearLayout) {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(14))
-        }
-
-        // Larger bare borderless app icon + wordmark
-        val logo = ImageView(this).apply {
-            setImageResource(R.drawable.icon_vr)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "VYRA"
-        }
-        bar.addView(logo, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
-        bar.addView(
-            label("VYRA", 21f, 700, TEXT).apply { letterSpacing = -0.02f },
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
-        )
-
-        // Status capsule on top-right
-        val dotColor = when (updateStatus) {
-            is GitHubUpdater.Status.Downloading, is GitHubUpdater.Status.Installing -> 0xFF38BDF8.toInt()
-            is GitHubUpdater.Status.ReadyToInstall -> 0xFFFBBF24.toInt()
-            else -> GREEN
-        }
-        val statusText = when (val u = updateStatus) {
-            is GitHubUpdater.Status.Downloading -> "${u.percent}%"
-            is GitHubUpdater.Status.Installing -> "Updating"
-            is GitHubUpdater.Status.ReadyToInstall -> "Update Ready"
-            else -> "v${BuildConfig.VERSION_NAME}"
-        }
-        val badge = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = GlassUi.glassPillDrawable(this@StartActivity, radiusDp = 16f)
-            setPadding(dp(11), dp(6), dp(12), dp(6))
-            isClickable = true
-            setOnClickListener {
-                val cur = updateStatus
-                if (cur is GitHubUpdater.Status.ReadyToInstall) {
-                    GitHubUpdater.launchSystemInstaller(this@StartActivity, cur.file)
-                } else {
-                    toggleCategory("updates")
-                }
-            }
-        }
-        val dot = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(dotColor)
-            }
-        }
-        badge.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(7) })
-        badge.addView(label(statusText, 12.5f, 600, 0xE6FFFFFF.toInt()))
-        bar.addView(badge, WRAP_CONTENT, WRAP_CONTENT)
-
-        parent.addView(bar, params(bottom = 2))
-    }
-
-    private fun addHeroPod(parent: LinearLayout) {
-        val pod = LinearLayout(this).apply {
+        list.addView(column, LinearLayout.LayoutParams(if (wide) 0 else MATCH_PARENT, WRAP_CONTENT,
+            if (wide) .64f else 0f).apply { if (wide) leftMargin = dp(12) else topMargin = dp(14) })
+        val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = GlassUi.glassCardDrawable(this@StartActivity, radiusDp = 28f, topAlpha = 0x2B, bottomAlpha = 0x10)
-            setPadding(dp(18), dp(14), dp(18), dp(16))
+            background = GlassUi.glassCardDrawable(context, 29f, 0x37, 0x12)
+            setPadding(dp(17), dp(12), dp(17), dp(16))
         }
-
-        // Large bare borderless original VYRA logo tightened over launch pills
-        val heroLogo = ImageView(this).apply {
-            setImageResource(R.drawable.icon_vr)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "VYRA headset"
+        column.addView(panel, params())
+        val title = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        title.addView(label(tabs[tab].first, 22f, 620, TEXT), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        title.addView(label("×", 24f, 400, TEXT).apply {
+            gravity = Gravity.CENTER
+            background = GlassUi.glassPillDrawable(context)
+            contentDescription = if (tab == 1) "Close VYRA" else "Back to headset"
+            setOnClickListener { if (tab == 1) finish() else selectTab(1) }
+        }, dp(42), dp(42))
+        panel.addView(title, params(bottom = 10))
+        addActiveUpdateBanner(panel)
+        if (tab == 1) addHeadset(panel, wide)
+        else addCategorizedSettings(panel)
+        val dock = LinearLayout(this).apply {
+            background = GlassUi.glassPillDrawable(context, radiusDp = 36f)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
         }
-        pod.addView(
-            heroLogo,
-            LinearLayout.LayoutParams(dp(112), dp(112)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(10)
-            },
-        )
+        tabs.forEachIndexed { index, (name, icon) ->
+            val active = index == tab
+            val ink = if (active) 0xff171b2e.toInt() else TEXT
+            val button = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                isSelected = active
+                isFocusable = true
+                contentDescription = name
+                if (active) background = GlassUi.primaryPillDrawable(context)
+                setOnClickListener { selectTab(index) }
+                addView(artView(icon, ink), dp(22), dp(22))
+                addView(label(name, 11.5f, 550, ink).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                })
+            }
+            dock.addView(button, LinearLayout.LayoutParams(0, dp(56), 1f))
+        }
+        column.addView(dock, params(top = 12))
+    }
 
-        pod.addView(
-            iconPill("Enter VR Headset", GlassUi.Icon.VR, primary = true) { enter(true) },
-            params(bottom = 10),
-        )
-        pod.addView(
-            iconPill("Use Without Headset", GlassUi.Icon.PHONE, primary = false) { enter(false) },
-            params(),
-        )
+    private fun selectTab(index: Int) {
+        tab = index
+        render()
+        scroll.scrollTo(0, 0)
+    }
 
-        parent.addView(pod, params(bottom = 14))
+    private fun artView(key: String, ink: Int = TEXT) = object : View(this) {
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            when (key) {
+                "visor" -> art.visor(canvas, cx, cy, minOf(width.toFloat(), height * 300f / 165f))
+                else -> art.icon(canvas, key, cx, cy, minOf(width, height).toFloat(), ink)
+            }
+        }
+    }
+
+    private fun addHeadset(panel: LinearLayout, wide: Boolean) {
+        val layout = LinearLayout(this).apply {
+            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        val visor = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(artView("visor"), MATCH_PARENT, dp(if (wide) 110 else 100))
+            addView(label(if (stereo) "Headset mode" else "Single view", 16f, 600, TEXT))
+            addView(label(if (stereo) "Two views, one workspace" else "One full-screen workspace", 12f, 400, TEXT_SUB).apply {
+                gravity = Gravity.CENTER
+            })
+        }
+        layout.addView(visor, LinearLayout.LayoutParams(if (wide) 0 else MATCH_PARENT, WRAP_CONTENT,
+            if (wide) .42f else 0f))
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        val modes = LinearLayout(this).apply {
+            background = GlassUi.glassPillDrawable(context)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        for (mode in listOf(false, true)) {
+            val selected = mode == stereo
+            modes.addView(label(if (mode) "Headset" else "Single view", 14f, 550, TEXT).apply {
+                gravity = Gravity.CENTER
+                isSelected = selected
+                if (selected) background = GlassUi.glassPillDrawable(context, tintTop = 0x59, tintBottom = 0x36)
+                setOnClickListener { stereo = mode; render() }
+            }, LinearLayout.LayoutParams(0, dp(42), 1f))
+        }
+        options.addView(modes, params(bottom = 10))
+        options.addView(alignment("Eye distance", prefs.ipdMm, 54, 74, " mm") { prefs.ipdMm = it })
+        options.addView(alignment("Lens correction", prefs.distortion, 0, 160, "%") { prefs.distortion = it })
+        layout.addView(options, LinearLayout.LayoutParams(if (wide) 0 else MATCH_PARENT, WRAP_CONTENT,
+            if (wide) .58f else 0f).apply { if (wide) leftMargin = dp(12) else topMargin = dp(12) })
+        panel.addView(layout, params())
+    }
+
+
+    private fun alignment(title: String, value: Int, low: Int, high: Int, suffix: String,
+                          save: (Int) -> Unit): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val readout = label("$title   $value$suffix", 13f, 500, TEXT)
+        addView(readout)
+        addView(android.widget.SeekBar(context).apply {
+            max = high - low
+            progress = value - low
+            contentDescription = title
+            progressTintList = android.content.res.ColorStateList.valueOf(TEXT)
+            thumbTintList = progressTintList
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val next = low + progress
+                        readout.text = "$title   $next$suffix"
+                        save(next)
+                    }
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) = Unit
+            })
+        }, MATCH_PARENT, dp(40))
     }
 
     private fun addActiveUpdateBanner(parent: LinearLayout) {
@@ -468,11 +536,6 @@ class StartActivity : ComponentActivity() {
         }
     }
 
-    private fun toggleCategory(key: String) {
-        if (!expanded.add(key)) expanded.remove(key)
-        render()
-    }
-
     private fun categoryCard(
         parent: LinearLayout,
         key: String,
@@ -482,13 +545,18 @@ class StartActivity : ComponentActivity() {
         subtitle: String,
         buildBody: LinearLayout.() -> Unit,
     ) {
-        val isOpen = key in expanded
+        val category = when (key) {
+            "hands" -> 0
+            "apps", "pc" -> 2
+            "room" -> 3
+            else -> 4
+        }
+        if (category != tab) return
         glassCard(parent, radiusDp = 22f, padV = 12, bottom = 10) {
             val header = LinearLayout(this@StartActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                isClickable = true
-                setOnClickListener { toggleCategory(key) }
+
             }
             // Bare category icon — zero border, zero box background
             val iconView = ImageView(this@StartActivity).apply {
@@ -501,31 +569,10 @@ class StartActivity : ComponentActivity() {
             textCol.addView(label(subtitle, 12.5f, 400, TEXT_SUB).apply { setPadding(0, dp(2), 0, 0) })
             header.addView(textCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
 
-            val chevron = ImageView(this@StartActivity).apply {
-                setImageDrawable(
-                    GlassUi.vectorIcon(
-                        this@StartActivity,
-                        GlassUi.Icon.CHEVRON,
-                        16f,
-                        TEXT_MUTED,
-                        rotationDeg = if (isOpen) 90f else 0f,
-                    ),
-                )
-            }
-            header.addView(chevron, LinearLayout.LayoutParams(dp(18), dp(18)))
-            addView(header, params())
-
-            if (isOpen) {
-                addView(
-                    divider().apply {
-                        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, (resources.displayMetrics.density * 0.6f).toInt()))
-                            .apply { setMargins(0, dp(10), 0, dp(10)) }
-                    },
-                )
-                val bodyCol = LinearLayout(this@StartActivity).apply { orientation = LinearLayout.VERTICAL }
-                bodyCol.buildBody()
-                addView(bodyCol, params())
-            }
+            addView(header, params(bottom = 10))
+            val bodyCol = LinearLayout(this@StartActivity).apply { orientation = LinearLayout.VERTICAL }
+            bodyCol.buildBody()
+            addView(bodyCol, params())
         }
     }
 
@@ -543,32 +590,6 @@ class StartActivity : ComponentActivity() {
             build()
         }
         parent.addView(view, params(bottom = bottom))
-    }
-
-    private fun iconPill(
-        title: String,
-        icon: GlassUi.Icon,
-        primary: Boolean,
-        action: () -> Unit,
-    ): View {
-        val height = if (primary) 50 else 44
-        val fg = if (primary) 0xFF0A0B0F.toInt() else TEXT
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            minimumHeight = dp(height)
-            background = if (primary) GlassUi.primaryPillDrawable(this@StartActivity)
-            else GlassUi.glassPillDrawable(this@StartActivity, radiusDp = 22f)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { action() }
-
-            val iv = ImageView(this@StartActivity).apply {
-                setImageDrawable(GlassUi.vectorIcon(this@StartActivity, icon, if (primary) 19f else 17f, fg))
-            }
-            addView(iv, LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) })
-            addView(label(title, if (primary) 15.5f else 14f, if (primary) 700 else 600, fg))
-        }
     }
 
     private fun actionPill(title: String, primary: Boolean = false, action: () -> Unit): View =
@@ -659,9 +680,8 @@ class StartActivity : ComponentActivity() {
     private companion object {
         val TEXT = 0xFFFFFFFF.toInt()
         val TEXT_SUB = 0xB8FFFFFF.toInt()
-        val TEXT_MUTED = 0x80FFFFFF.toInt()
+        val TEXT_MUTED = 0xBFFFFFFF.toInt()
         val SEPARATOR = 0x24FFFFFF.toInt()
-        val GREEN = 0xFF30D158.toInt()
         val TINT_BLUE = 0xFF7DD3FC.toInt()
         val TINT_GREEN = 0xFF6EE7B7.toInt()
         val TINT_CYAN = 0xFF67E8F9.toInt()
