@@ -1,0 +1,13 @@
+VYRA incorporates and adapts code and assets from Loomis-vr:
+  https://github.com/redlife098/Loomis-vr
+  Licensed under the GNU General Public License v3.0 (see LICENSE).
+
+Third-party asset attributions:
+- Inter variable font (app/src/main/res/font/inter.ttf):
+  Licensed under the SIL Open Font License 1.1 (see app/src/main/assets/Inter-OFL.txt).
+- Photo panorama environments (app/src/main/assets/env/*.jpg):
+  CC0 HDRIs from Poly Haven (https://polyhaven.com):
+  Schachen forest, Meadow, Jongensfontein rocks, Night bridge, Kloppenheim 06 (pure sky).
+- Hand Landmarker model (app/src/main/assets/hand_landmarker.task):
+  Google MediaPipe Hand Landmarker (Apache License 2.0).
+- OpenCV Android 4.12.0 (Apache License 2.0) for visual motion estimation.

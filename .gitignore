@@ -8,3 +8,10 @@ local.properties
 .swiftpm/
 .build/
 dist/
+.agents/
+.claude/
+.codex/
+.cursor/
+.gemini/
+graphify-out/
+Vyra.code-workspace
