@@ -8,7 +8,9 @@ local.properties
 .swiftpm/
 .build/
 dist/
-.agents/
+.agents/*
+!.agents/skills/
+!.agents/skills/**
 .claude/
 .codex/
 .cursor/

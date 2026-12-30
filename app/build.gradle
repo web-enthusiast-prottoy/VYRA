@@ -26,8 +26,21 @@ android {
         }
     }
 
+    def vyraKeystore = new File(System.getProperty('user.home'), '.android/vyra-signing.keystore')
+    signingConfigs {
+        debug {
+            if (vyraKeystore.isFile()) {
+                storeFile vyraKeystore
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
+
     buildTypes {
         debug {
+            signingConfig signingConfigs.debug
             ndk {
                 abiFilters 'x86_64'
             }
