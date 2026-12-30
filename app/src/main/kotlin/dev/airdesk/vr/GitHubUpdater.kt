@@ -24,6 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 object GitHubUpdater {
     private const val TAG = "VyraUpdater"
     private const val REPO = "web-enthusiast-prottoy/VYRA"
+    private const val WEB_LATEST_URL = "https://github.com/$REPO/releases/latest"
+    private const val WEB_TAG_BASE = "https://github.com/$REPO/releases/tag/"
+    private const val WEB_ASSETS_BASE = "https://github.com/$REPO/releases/expanded_assets/"
     private const val LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
     private const val LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=5"
     private const val AUTO_CHECK_COOLDOWN_MS = 15 * 60 * 1000L
@@ -143,18 +146,101 @@ object GitHubUpdater {
     }
 
     private fun fetchLatestRelease(): ReleaseInfo? {
+        fetchLatestFromWeb()?.let { return it }
         val latest = httpGet(LATEST_URL)?.let(::parseReleaseObject)
         if (latest != null) return latest
         val listText = httpGet(LIST_URL) ?: return null
         return parseReleasesArray(listText)
     }
 
-    private fun httpGet(url: String): String? {
+    private fun fetchLatestFromWeb(): ReleaseInfo? {
+        val tag = resolveLatestTagRedirect() ?: return null
+        val expanded = httpGet("$WEB_ASSETS_BASE${Uri.encode(tag)}", accept = "text/html")
+        if (expanded != null) {
+            parseExpandedAssetsHtml(tag, expanded)?.let { return it }
+        }
+        val expectedName = "vyra-$tag.apk"
+        val expectedUrl = "https://github.com/$REPO/releases/download/$tag/$expectedName"
+        if (urlExists(expectedUrl)) {
+            return ReleaseInfo(tag, "", "$WEB_TAG_BASE$tag", expectedName, expectedUrl, 0L)
+        }
+        return null
+    }
+
+    private fun resolveLatestTagRedirect(): String? {
+        val conn = (URL(WEB_LATEST_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            connectTimeout = 7000
+            readTimeout = 10_000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "VYRA/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            val code = conn.responseCode
+            if (code in 300..399) {
+                conn.getHeaderField("Location")?.let(::parseTagFromRedirectUrl)
+            } else null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun urlExists(url: String): Boolean {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            connectTimeout = 7000
+            readTimeout = 10_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "VYRA/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun parseTagFromRedirectUrl(location: String): String? {
+        val clean = location.trim().substringBefore('?').substringBefore('#').trimEnd('/')
+        val marker = "/releases/tag/"
+        val idx = clean.indexOf(marker)
+        if (idx < 0) return null
+        val tag = clean.substring(idx + marker.length).trim()
+        return tag.takeIf { it.isNotEmpty() && '/' !in it }
+    }
+
+    internal fun parseExpandedAssetsHtml(tag: String, html: String): ReleaseInfo? {
+        val regex = Regex("""/$REPO/releases/download/([^/"\s]+)/([^/"\s]+\.apk)""", RegexOption.IGNORE_CASE)
+        var fallback: Pair<String, String>? = null
+        var chosen: Pair<String, String>? = null
+        for (match in regex.findAll(html)) {
+            val name = match.groupValues[2]
+            val path = match.value
+            val url = "https://github.com$path"
+            if (name.contains("vyra", ignoreCase = true) || name.equals("app-debug.apk", ignoreCase = true)) {
+                chosen = name to url
+                break
+            } else if (fallback == null) {
+                fallback = name to url
+            }
+        }
+        val asset = chosen ?: fallback ?: return null
+        return ReleaseInfo(
+            tag = tag,
+            notes = "",
+            htmlUrl = "$WEB_TAG_BASE$tag",
+            apkName = asset.first,
+            apkUrl = asset.second,
+            apkBytes = 0L,
+        )
+    }
+
+    private fun httpGet(url: String, accept: String = "application/vnd.github+json"): String? {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 7000
             readTimeout = 10_000
             instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Accept", accept)
             setRequestProperty("User-Agent", "VYRA/${BuildConfig.VERSION_NAME}")
         }
         return try {

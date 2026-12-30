@@ -56,4 +56,29 @@ class GitHubUpdaterTest {
         val draftJson = json.replace("\"draft\": false", "\"draft\": true")
         assertNull(GitHubUpdater.parseReleaseObject(draftJson))
     }
+
+    @Test
+    fun webFallbackParsesRedirectAndExpandedAssets() {
+        assertEquals(
+            "v0.23",
+            GitHubUpdater.parseTagFromRedirectUrl("https://github.com/web-enthusiast-prottoy/VYRA/releases/tag/v0.23"),
+        )
+        assertEquals(
+            "v0.24",
+            GitHubUpdater.parseTagFromRedirectUrl("/web-enthusiast-prottoy/VYRA/releases/tag/v0.24?foo=1"),
+        )
+        assertNull(GitHubUpdater.parseTagFromRedirectUrl("https://github.com/web-enthusiast-prottoy/VYRA/releases"))
+
+        val html = """
+            <ul>
+              <li><a href="/web-enthusiast-prottoy/VYRA/releases/download/v0.23/checksums.txt">checksums</a></li>
+              <li><a href="/web-enthusiast-prottoy/VYRA/releases/download/v0.23/vyra-v0.23.apk">vyra-v0.23.apk</a></li>
+            </ul>
+        """.trimIndent()
+        val info = GitHubUpdater.parseExpandedAssetsHtml("v0.23", html)
+        assertNotNull(info)
+        assertEquals("v0.23", info!!.tag)
+        assertEquals("vyra-v0.23.apk", info.apkName)
+        assertEquals("https://github.com/web-enthusiast-prottoy/VYRA/releases/download/v0.23/vyra-v0.23.apk", info.apkUrl)
+    }
 }
