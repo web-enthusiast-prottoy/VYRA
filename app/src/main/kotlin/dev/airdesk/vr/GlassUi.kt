@@ -203,7 +203,7 @@ internal object GlassUi {
             val s = minOf(b.width(), b.height()).toFloat().coerceAtLeast(1f) / 24f
             val ox = b.left + (b.width() - 24f * s) * 0.5f
             val oy = b.top + (b.height() - 24f * s) * 0.5f
-            paint.strokeWidth = 2.0f * s
+            paint.strokeWidth = 1.75f
             path.reset()
 
             canvas.save()
