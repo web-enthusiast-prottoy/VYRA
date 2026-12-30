@@ -1,6 +1,7 @@
 package dev.airdesk.vr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -95,5 +96,12 @@ class CameraMathTest {
         assertEquals(1f, CameraFeed.lumaFromRgb(0xFFFFFFFF.toInt()), 1e-4f)
         assertTrue(CameraFeed.lumaFromRgb(0xFF101215.toInt()) <= 0.11f)
         assertTrue(CameraFeed.lumaFromRgb(0xFF8899AA.toInt()) >= 0.40f)
+    }
+
+    @Test fun gpuFallbackTriggersOnlyWhenZeroHandsDetectedAcrossStreak() {
+        assertFalse(CameraFeed.shouldFallbackFromGpu("GPU", totalDetected = 0L, zeroStreak = 12))
+        assertTrue(CameraFeed.shouldFallbackFromGpu("GPU", totalDetected = 0L, zeroStreak = 30))
+        assertFalse(CameraFeed.shouldFallbackFromGpu("GPU", totalDetected = 5L, zeroStreak = 40))
+        assertFalse(CameraFeed.shouldFallbackFromGpu("CPU", totalDetected = 0L, zeroStreak = 50))
     }
 }

@@ -106,10 +106,10 @@ class CameraFeed(
     @Volatile private var lastDetect = 0L
     private var lastTs = 0L
     @Volatile private var lastHand = 0L
-    private var mpImage: MPImage? = null
     // Software GLES emulators can spend seconds compiling the GPU graph.
     private var cpuOnly = Build.HARDWARE in setOf("ranchu", "goldfish") || Build.MODEL.contains("sdk_gphone")
     private var slowGpuFrames = 0
+    private var gpuZeroDetections = 0
     @Volatile var warm = false
     @Volatile private var reduced = false
     private var pressure = 0
@@ -265,7 +265,6 @@ class CameraFeed(
         analyzerWorker.execute {
             worker.execute {
                 runCatching { landmarker?.close() }
-                mpImage?.close()
                 landmarker = null
             }
             worker.shutdown()
@@ -438,14 +437,10 @@ class CameraFeed(
 
     fun handsStopped() = invalidateFrames()
 
-    // Ownership is exclusive from busy.compareAndSet until the worker finishes. Closing an
-    // MPImage recycles its backing Bitmap, so reuse the pair until the input size changes.
-    private fun inputBitmap(w: Int, h: Int): Bitmap {
-        detectBitmap?.takeIf { it.width == w && it.height == h }?.let { return it }
-        mpImage?.close()
-        mpImage = null
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { detectBitmap = it }
-    }
+    // Ownership is exclusive from busy.compareAndSet until the worker finishes.
+    private fun inputBitmap(w: Int, h: Int): Bitmap =
+        detectBitmap?.takeIf { it.width == w && it.height == h }
+            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { detectBitmap = it }
 
     private fun enqueue(epoch: Long, action: () -> Unit) {
         lastDetect = SystemClock.uptimeMillis()
@@ -465,7 +460,9 @@ class CameraFeed(
     }
 
     private fun detect(target: Bitmap, epoch: Long, project: (Float, Float, FloatArray, Int) -> Unit) {
-        val image = mpImage ?: BitmapImageBuilder(target).build().also { mpImage = it }
+        // Build a lightweight fresh MPImage wrapper per frame (never call close(), which recycles target)
+        // so LiteRT/MediaPipe never reads stale cached pixels after in-place bitmap writes.
+        val image = BitmapImageBuilder(target).build()
         val ts = maxOf(lastTs + 1, lastDetect)
         lastTs = ts
         val result = try {
@@ -475,9 +472,7 @@ class CameraFeed(
             runCatching { landmarker?.close() }
             landmarker = null
             if (activeDelegate == "GPU") {
-                cpuOnly = true
-                activeDelegate = "CPU pending"
-                Log.w("VYRA", "GPU inference failed, switching to CPU on next frame", e)
+                switchGpuToCpu("GPU inference failed")
             } else {
                 Log.e("VYRA", "CPU hand tracking failed", e)
                 if (retryAfter == 0L) onError("Hand tracking failed, retrying")
@@ -497,11 +492,7 @@ class CameraFeed(
         if (pressure == 16) reduced = true else if (pressure == 0) reduced = false
         slowGpuFrames = if (activeDelegate == "GPU" && inferenceMs > 120L) slowGpuFrames + 1 else 0
         if (slowGpuFrames >= 3) {
-            Log.w("VYRA", "Slow GPU inference, switching to CPU")
-            runCatching { landmarker?.close() }
-            landmarker = null
-            cpuOnly = true
-            activeDelegate = "CPU pending"
+            switchGpuToCpu("Slow GPU inference (${inferenceMs}ms)")
             slowGpuFrames = 0
         }
         synchronized(pinch) {
@@ -509,24 +500,45 @@ class CameraFeed(
                 droppedCount++
                 return
             }
-            handle(result, target.width, target.height, project)
+            val found = handle(result, target.width, target.height, project)
+            if (found) {
+                gpuZeroDetections = 0
+            } else if (activeDelegate == "GPU") {
+                gpuZeroDetections++
+                if (shouldFallbackFromGpu(activeDelegate, detectedCount, gpuZeroDetections)) {
+                    switchGpuToCpu("GPU returned 0 hands across $gpuZeroDetections frames")
+                    gpuZeroDetections = 0
+                }
+            }
         }
     }
 
-    private fun handle(result: HandLandmarkerResult, width: Int, height: Int, project: (Float, Float, FloatArray, Int) -> Unit) {
+    private fun switchGpuToCpu(reason: String) {
+        Log.w("VYRA", "$reason, switching to CPU delegate")
+        runCatching { landmarker?.close() }
+        landmarker = null
+        cpuOnly = true
+        activeDelegate = "CPU pending"
+    }
+
+    private fun handle(result: HandLandmarkerResult, width: Int, height: Int, project: (Float, Float, FloatArray, Int) -> Unit): Boolean {
         statFrames++
         val hand = result.landmarks().firstOrNull()
         val world = result.worldLandmarks().firstOrNull()
         if (hand == null || world == null || hand.size < 21 || world.size < 21) {
             stats(null)
-            return pinch.lost(SystemClock.uptimeMillis())
+            pinch.lost(SystemClock.uptimeMillis())
+            return false
         }
         fun pixels(a: Int, b: Int) = hypot(
             (hand[a].x() - hand[b].x()) * width, (hand[a].y() - hand[b].y()) * height,
         )
-        // Batash VR HandShape 4-span normalization resists foreshortening when tilting/rolling the hand.
+        // 4-span normalization resists foreshortening when tilting or rolling the hand.
         val scale = maxOf(pixels(0, 9), pixels(0, 5) * 0.98f, pixels(0, 17) * 1.07f, pixels(5, 17) * 1.4f)
-        if (scale < 10f || !scale.isFinite()) return pinch.lost(SystemClock.uptimeMillis())
+        if (scale < 10f || !scale.isFinite()) {
+            pinch.lost(SystemClock.uptimeMillis())
+            return false
+        }
         val rawImageGap = pixels(4, 8) / scale
         val curled = pixels(8, 5) < scale * 0.38f && pixels(12, 9) < scale * 0.56f && pixels(16, 13) < scale * 0.56f
         statHands++
@@ -590,6 +602,7 @@ class CameraFeed(
         lastPalm = palm
         stats(gap)
         pinch.update(tips, gap, real / seen.coerceAtLeast(0.01f), palm, imageGap, lastHand, curled)
+        return true
     }
 
     private fun stats(gap: Float?) {
@@ -620,9 +633,9 @@ class CameraFeed(
                 .setRunningMode(RunningMode.VIDEO)
                 .setNumHands(1)
                 // Slightly softer thresholds pick up angled, backlit, or fast-moving hands effortlessly.
-                .setMinHandDetectionConfidence(0.42f)
-                .setMinHandPresenceConfidence(0.42f)
-                .setMinTrackingConfidence(0.45f)
+                .setMinHandDetectionConfidence(0.30f)
+                .setMinHandPresenceConfidence(0.30f)
+                .setMinTrackingConfidence(0.35f)
                 .build(),
         )
         if (cpuOnly) return build(Delegate.CPU).also { activeDelegate = "CPU" }
@@ -644,8 +657,12 @@ class CameraFeed(
     companion object {
         private const val SKIN_OFFSET = 0.075f
         private const val SKIN_SPAN = 0.72f
+        private const val GPU_ZERO_FALLBACK_RUNS = 30
         private val TIPS = intArrayOf(4, 8, 12, 16, 20)
         private val PALM = listOf(0 to 5, 0 to 17, 5 to 17, 0 to 9)
+
+        internal fun shouldFallbackFromGpu(delegate: String, totalDetected: Long, zeroStreak: Int): Boolean =
+            delegate == "GPU" && totalDetected == 0L && zeroStreak >= GPU_ZERO_FALLBACK_RUNS
 
         @Suppress("DEPRECATION")
         fun displayRotation(activity: Activity): Int =

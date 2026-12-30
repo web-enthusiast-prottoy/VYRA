@@ -805,7 +805,8 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
                     geometry.projection(room.projection, arWidth.toFloat() / max(1, arHeight))
                     if (room.newFrame) env.paintRoom(room, if (room.fresh) motion else 99f, geometry.bounds, stereo)
                     if (prefs.hands) {
-                        val (hw, hh) = CameraMath.handBufferSize(arWidth, arHeight, camera.detectSide)
+                        val side = if (arHeight > arWidth * 1.5f) maxOf(camera.detectSide, 800) else camera.detectSide
+                        val (hw, hh) = CameraMath.handBufferSize(arWidth, arHeight, side)
                         var taken = false
                         var filled = false
                         try {

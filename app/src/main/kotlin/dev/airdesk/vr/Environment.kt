@@ -257,6 +257,8 @@ class Environment(private val drawQuad: () -> Unit, private val assets: AssetMan
     private val fences = LongArray(2)
     private var pboNext = 0
     private var pboSize = 0
+    private var pboFallback = false
+    private var pboMisses = 0
 
     fun resetReprojection() {
         camReproj[0] = 1f; camReproj[1] = 0f; camReproj[2] = 0f
@@ -271,13 +273,14 @@ class Environment(private val drawQuad: () -> Unit, private val assets: AssetMan
             fences[i] = 0L
         }
         pboNext = 0
+        pboMisses = 0
     }
 
     fun startHands(w: Int, h: Int) {
         val painter = handPainter ?: return
-        if (fences[pboNext] != 0L) return
+        if (!pboFallback && fences[pboNext] != 0L) return
         val target = handTarget?.takeIf { it.width == w && it.height == h } ?: Target(w, h).also { handTarget?.release(); handTarget = it }
-        if (pbo[0] == 0 || pboSize != w * h * 4) {
+        if (!pboFallback && (pbo[0] == 0 || pboSize != w * h * 4)) {
             if (pbo[0] != 0) glDeleteBuffers(2, pbo, 0)
             glGenBuffers(2, pbo, 0)
             pboSize = w * h * 4
@@ -285,23 +288,38 @@ class Environment(private val drawQuad: () -> Unit, private val assets: AssetMan
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, id)
                 glBufferData(GL_PIXEL_PACK_BUFFER, pboSize, null, GL_STREAM_READ)
             }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
         }
         target.bind()
         glDisable(GL_BLEND)
         drawLive(painter, cameraBounds, true)
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[pboNext])
-        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, 0)
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
-        fences[pboNext] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
-        pboNext = 1 - pboNext
+        if (!pboFallback) {
+            glPixelStorei(GL_PACK_ALIGNMENT, 1)
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[pboNext])
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, 0)
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
+            fences[pboNext] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            pboNext = 1 - pboNext
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glEnable(GL_BLEND)
     }
 
     fun takeHands(w: Int, h: Int, out: () -> ByteBuffer?): Boolean {
-        if (handTarget?.width != w || handTarget?.height != h) {
+        val target = handTarget
+        if (target?.width != w || target.height != h) {
             resetReadback()
             return false
+        }
+        if (pboFallback) {
+            val buffer = out() ?: return false
+            target.bind()
+            buffer.clear()
+            glPixelStorei(GL_PACK_ALIGNMENT, 1)
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buffer)
+            buffer.rewind()
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            return true
         }
         for (k in 0..1) {
             val i = (pboNext + k) % 2
@@ -321,11 +339,14 @@ class Environment(private val drawQuad: () -> Unit, private val assets: AssetMan
             val mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, pboSize, GL_MAP_READ_BIT) as? ByteBuffer
             val ok = mapped != null
             if (mapped != null) {
+                pboMisses = 0
                 buffer.clear()
                 buffer.put(mapped)
                 buffer.flip()
+                glUnmapBuffer(GL_PIXEL_PACK_BUFFER)
+            } else if (++pboMisses >= 2) {
+                pboFallback = true
             }
-            if (mapped != null) glUnmapBuffer(GL_PIXEL_PACK_BUFFER)
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
             return ok
         }
