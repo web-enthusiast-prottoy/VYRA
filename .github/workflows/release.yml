@@ -25,20 +25,29 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore optional shared debug keystore
+      - name: Restore shared signing keystore
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         shell: bash
         run: |
           if [ -n "$DEBUG_KEYSTORE_B64" ]; then
             mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/vyra-signing.keystore"
+            cp "$HOME/.android/vyra-signing.keystore" "$HOME/.android/debug.keystore"
           fi
 
       - name: Run unit tests & build APK
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
+
+      - name: Verify signing certificate
+        shell: bash
+        run: |
+          CERT=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          OUT=$("$CERT" verify --print-certs app/build/outputs/apk/debug/app-debug.apk)
+          echo "$OUT"
+          echo "$OUT" | grep -q "5d11bb36e4baeea78f55c5dd49b433173bc4133f98fe89b87a945c00c00f2a03"
 
       - name: Package release APK
         if: startsWith(github.ref, 'refs/tags/v')
