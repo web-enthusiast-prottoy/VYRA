@@ -52,25 +52,22 @@ internal class WindowControls {
             return corrected.coerceIn(.40f, 2.5f).pow(1.55f)
         }
 
-        /** Projects a corner resize drag onto the window's locked aspect ratio without distortion. */
-        fun lockedResizeMeters(
-            curW: Float,
-            curH: Float,
+        /**
+         * Computes uniform window scale factor [minScale..maxScale] from a corner drag without
+         * altering the underlying Android display / WebView pixel resolution or internal zoom.
+         */
+        fun scaledSizeForDrag(
+            baseW: Float,
+            baseH: Float,
             dragW: Float,
             dragH: Float,
-            minPx: Int,
-            maxPx: Int,
-            metersPerPx: Float,
-        ): Pair<Float, Float> {
-            val safeW = curW.coerceAtLeast(0.05f)
-            val safeH = curH.coerceAtLeast(0.05f)
-            val minM = minPx * metersPerPx
-            val maxM = maxPx * metersPerPx
-            val minScale = maxOf(minM / safeW, minM / safeH)
-            val maxScale = minOf(maxM / safeW, maxM / safeH).coerceAtLeast(minScale)
+            minScale: Float = 0.42f,
+            maxScale: Float = 2.5f,
+        ): Float {
+            val safeW = baseW.coerceAtLeast(0.05f)
+            val safeH = baseH.coerceAtLeast(0.05f)
             val denom = (safeW * safeW + safeH * safeH).coerceAtLeast(1e-4f)
-            val projScale = ((dragW * safeW + dragH * safeH) / denom).coerceIn(minScale, maxScale)
-            return (safeW * projScale) to (safeH * projScale)
+            return ((dragW * safeW + dragH * safeH) / denom).coerceIn(minScale, maxScale)
         }
     }
 }

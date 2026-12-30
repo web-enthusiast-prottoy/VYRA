@@ -2371,16 +2371,16 @@ class Scene(
                     }
                     val w = windows.firstOrNull { it.panel === p.panel } ?: return
                     if (!p.panel.intersect(eye, ray, tmp)) return
-                    val curScaleUnit = Window3D.METERS_PER_PX * w.size
-                    val (nw, nh) = WindowControls.lockedResizeMeters(
-                        curW = w.pixelW * curScaleUnit,
-                        curH = w.pixelH * curScaleUnit,
+                    val baseW = (w.pixelW * Window3D.METERS_PER_PX).coerceAtLeast(0.05f)
+                    val baseH = (w.pixelH * Window3D.METERS_PER_PX).coerceAtLeast(0.05f)
+                    val nextScale = WindowControls.scaledSizeForDrag(
+                        baseW = baseW,
+                        baseH = baseH,
                         dragW = (tmp[0] - 0.026f) * 2f,
                         dragH = (-tmp[1] - 0.027f) * 2f,
-                        minPx = Window3D.MIN_PX,
-                        maxPx = Window3D.MAX_PX,
-                        metersPerPx = curScaleUnit,
                     )
+                    val nw = baseW * nextScale
+                    val nh = baseH * nextScale
                     val old = w.preview
                     if (old == null || abs(old[0] - nw) > 0.004f || abs(old[1] - nh) > 0.004f) {
                         w.preview = floatArrayOf(nw, nh); buildWindow(w)
@@ -2465,7 +2465,11 @@ class Scene(
                 keyboardPreviewScale = -1f
                 buildKeyboard()
             } else windows.firstOrNull { it.panel === p.panel }?.let { w ->
-                w.preview?.let { (pw, ph) -> w.preview = null; w.resizeTo(pw, ph) }
+                w.preview?.let { (pw, _) ->
+                    w.preview = null
+                    val baseW = (w.pixelW * Window3D.METERS_PER_PX).coerceAtLeast(0.05f)
+                    w.size = (pw / baseW).coerceIn(0.42f, 2.5f)
+                }
                 buildWindow(w)
             }
         }

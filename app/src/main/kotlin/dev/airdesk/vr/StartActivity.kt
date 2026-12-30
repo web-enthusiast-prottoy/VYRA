@@ -3,10 +3,8 @@ package dev.airdesk.vr
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +16,8 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -28,12 +28,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import rikka.shizuku.Shizuku
 
-/** Clean dark iOS-style grouped setup screen for VYRA. */
+/** visionOS Liquid Glass startup screen for VYRA with categorized settings and 3D launch splash. */
 class StartActivity : ComponentActivity() {
     private lateinit var prefs: Prefs
+    private lateinit var rootFrame: FrameLayout
     private lateinit var list: LinearLayout
     private var savePc: (() -> Unit)? = null
     private var updateStatus: GitHubUpdater.Status = GitHubUpdater.Status.Idle
+    private val expanded = mutableSetOf<String>()
 
     private var pendingStereo = true
     private val launchCameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -70,28 +72,48 @@ class StartActivity : ComponentActivity() {
         super.onCreate(state)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         prefs = Prefs(this)
+
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(Color.BLACK)
+        val scroll = ScrollView(this).apply {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(list, MATCH_PARENT, WRAP_CONTENT)
-            setOnApplyWindowInsetsListener { v, insets ->
+            setOnApplyWindowInsetsListener { _, insets ->
                 if (Build.VERSION.SDK_INT >= 30) {
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                    list.setPadding(bars.left + dp(20), bars.top + dp(22), bars.right + dp(20), bars.bottom + dp(24))
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                    list.setPadding(bars.left + dp(20), bars.top + dp(18), bars.right + dp(20), bars.bottom + dp(28))
                 } else {
                     @Suppress("DEPRECATION")
-                    list.setPadding(insets.systemWindowInsetLeft + dp(20), insets.systemWindowInsetTop + dp(22), insets.systemWindowInsetRight + dp(20), insets.systemWindowInsetBottom + dp(24))
+                    list.setPadding(
+                        insets.systemWindowInsetLeft + dp(20),
+                        insets.systemWindowInsetTop + dp(18),
+                        insets.systemWindowInsetRight + dp(20),
+                        insets.systemWindowInsetBottom + dp(28),
+                    )
                 }
                 insets
             }
-        })
+        }
+
+        rootFrame = FrameLayout(this).apply {
+            background = GlassUi.backdropDrawable()
+            addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        setContentView(rootFrame)
+
+        if (state == null) {
+            lateinit var splash: LaunchSplashView
+            splash = LaunchSplashView(this) {
+                rootFrame.removeView(splash)
+            }
+            rootFrame.addView(splash, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            splash.start()
+        }
+
         if (ShellClient.supported()) {
             Shizuku.addBinderReceivedListenerSticky(binderReady)
             Shizuku.addBinderDeadListener(binderDead)
             Shizuku.addRequestPermissionResultListener(permission)
-            // Warm the paired host while the user chooses phone or headset mode.
             if (WirelessSetup.isPaired(this) && !ShellClient.isReady()) WirelessSetup.connect(this)
         }
         GitHubUpdater.maybeAutoCheck(this, prefs, WirelessSetup.liveService()) { status ->
@@ -122,57 +144,182 @@ class StartActivity : ComponentActivity() {
     }
 
     private fun render() {
+        savePc?.invoke()
+        savePc = null
         list.removeAllViews()
-        list.addView(label("VYRA", 34f, 700, TEXT).apply { letterSpacing = -0.01f })
-        list.addView(label("Your spatial workspace in any phone headset.", 15f, 400, TEXT_2).apply { setPadding(0, dp(6), 0, dp(22)) })
 
-        val s = updateStatus
-        if (s is GitHubUpdater.Status.Downloading || s is GitHubUpdater.Status.Installing || s is GitHubUpdater.Status.ReadyToInstall) {
-            card {
-                val heading = when (s) {
-                    is GitHubUpdater.Status.Downloading -> "Downloading VYRA ${s.tag} · ${s.percent}%"
-                    is GitHubUpdater.Status.Installing -> "Installing VYRA ${s.tag}…"
-                    is GitHubUpdater.Status.ReadyToInstall -> "VYRA ${s.release.tag} downloaded"
-                    else -> ""
-                }
-                addView(label(heading, 16f, 700, TEXT))
-                if (s is GitHubUpdater.Status.ReadyToInstall) {
-                    addView(body(s.message))
-                    addView(pill("Install update now", Pill.Primary) {
-                        GitHubUpdater.launchSystemInstaller(this@StartActivity, s.file)
-                    })
+        // Centered max-width container so landscape & tablets remain clean and balanced
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val maxColW = minOf(resources.displayMetrics.widthPixels - dp(40), dp(460))
+        list.addView(
+            column,
+            LinearLayout.LayoutParams(maxColW.coerceAtLeast(dp(280)), WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            },
+        )
+
+        addTopBar(column)
+        addHeroPod(column)
+        addActiveUpdateBanner(column)
+        addCategorizedSettings(column)
+
+        column.addView(
+            label("VYRA v${BuildConfig.VERSION_NAME} · Select Exit or Back in VR to return", 12f, 400, TEXT_MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(10), dp(8), dp(4))
+            },
+        )
+    }
+
+    private fun addTopBar(parent: LinearLayout) {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(14))
+        }
+
+        // Larger bare borderless app icon + wordmark
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.icon_vr)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "VYRA"
+        }
+        bar.addView(logo, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
+        bar.addView(
+            label("VYRA", 21f, 700, TEXT).apply { letterSpacing = -0.02f },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+        )
+
+        // Status capsule on top-right
+        val dotColor = when (updateStatus) {
+            is GitHubUpdater.Status.Downloading, is GitHubUpdater.Status.Installing -> 0xFF38BDF8.toInt()
+            is GitHubUpdater.Status.ReadyToInstall -> 0xFFFBBF24.toInt()
+            else -> GREEN
+        }
+        val statusText = when (val u = updateStatus) {
+            is GitHubUpdater.Status.Downloading -> "${u.percent}%"
+            is GitHubUpdater.Status.Installing -> "Updating"
+            is GitHubUpdater.Status.ReadyToInstall -> "Update Ready"
+            else -> "v${BuildConfig.VERSION_NAME}"
+        }
+        val badge = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GlassUi.glassPillDrawable(this@StartActivity, radiusDp = 16f)
+            setPadding(dp(11), dp(6), dp(12), dp(6))
+            isClickable = true
+            setOnClickListener {
+                val cur = updateStatus
+                if (cur is GitHubUpdater.Status.ReadyToInstall) {
+                    GitHubUpdater.launchSystemInstaller(this@StartActivity, cur.file)
                 } else {
-                    addView(body("Updating automatically in the background…", bottom = 0))
+                    toggleCategory("updates")
                 }
             }
         }
-
-        card {
-            addView(label("App windows", 17f, 700, TEXT))
-            val state = ShellClient.state(this@StartActivity)
-            val wirelessPaired = ShellClient.supported() && WirelessSetup.isPaired(this@StartActivity)
-            val (message, shizukuAction) = when {
-                !ShellClient.supported() ->
-                    "Built-in YouTube & Local Cinema work right away. Other Android apps require Android 11+." to null
-                state == ShellClient.State.READY ->
-                    "Ready via Shizuku. You can also pair Wireless debugging as a Shizuku-free backup." to null
-                wirelessPaired ->
-                    "Wireless debugging is paired. VYRA connects automatically over Wi-Fi." to
-                        if (state == ShellClient.State.NOT_RUNNING || state == ShellClient.State.NO_PERMISSION) "Open Shizuku" else null
-                else -> when (state) {
-                    ShellClient.State.NOT_INSTALLED ->
-                        "Built-in YouTube & Cinema work right away. To host any phone app in VR, pair Wireless debugging below (no Shizuku needed) or install Shizuku." to "Install Shizuku"
-                    ShellClient.State.NOT_RUNNING ->
-                        "Built-in YouTube & Cinema work right away. Pair Wireless debugging below or start Shizuku to host phone apps." to "Open Shizuku"
-                    ShellClient.State.NO_PERMISSION ->
-                        "Shizuku is running — grant VYRA permission, or pair Wireless debugging below." to "Grant permission"
-                    else -> "" to null
-                }
+        val dot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(dotColor)
             }
-            addView(body(message, bottom = if (ShellClient.supported() || shizukuAction != null) 14 else 0))
+        }
+        badge.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(7) })
+        badge.addView(label(statusText, 12.5f, 600, 0xE6FFFFFF.toInt()))
+        bar.addView(badge, WRAP_CONTENT, WRAP_CONTENT)
+
+        parent.addView(bar, params(bottom = 2))
+    }
+
+    private fun addHeroPod(parent: LinearLayout) {
+        val pod = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GlassUi.glassCardDrawable(this@StartActivity, radiusDp = 28f, topAlpha = 0x2B, bottomAlpha = 0x10)
+            setPadding(dp(18), dp(14), dp(18), dp(16))
+        }
+
+        // Large bare borderless original VYRA logo tightened over launch pills
+        val heroLogo = ImageView(this).apply {
+            setImageResource(R.drawable.icon_vr)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "VYRA headset"
+        }
+        pod.addView(
+            heroLogo,
+            LinearLayout.LayoutParams(dp(112), dp(112)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(10)
+            },
+        )
+
+        pod.addView(
+            iconPill("Enter VR Headset", GlassUi.Icon.VR, primary = true) { enter(true) },
+            params(bottom = 10),
+        )
+        pod.addView(
+            iconPill("Use Without Headset", GlassUi.Icon.PHONE, primary = false) { enter(false) },
+            params(),
+        )
+
+        parent.addView(pod, params(bottom = 14))
+    }
+
+    private fun addActiveUpdateBanner(parent: LinearLayout) {
+        val s = updateStatus
+        if (s !is GitHubUpdater.Status.Downloading &&
+            s !is GitHubUpdater.Status.Installing &&
+            s !is GitHubUpdater.Status.ReadyToInstall
+        ) return
+
+        glassCard(parent) {
+            val heading = when (s) {
+                is GitHubUpdater.Status.Downloading -> "Downloading VYRA ${s.tag} · ${s.percent}%"
+                is GitHubUpdater.Status.Installing -> "Installing VYRA ${s.tag}…"
+                is GitHubUpdater.Status.ReadyToInstall -> "VYRA ${s.release.tag} downloaded"
+                else -> ""
+            }
+            addView(label(heading, 15f, 700, TEXT))
+            if (s is GitHubUpdater.Status.ReadyToInstall) {
+                addView(body(s.message, bottom = 10))
+                addView(actionPill("Install update now", primary = true) {
+                    GitHubUpdater.launchSystemInstaller(this@StartActivity, s.file)
+                })
+            } else {
+                addView(body("Updating automatically in the background…", bottom = 0))
+            }
+        }
+    }
+
+    private fun addCategorizedSettings(parent: LinearLayout) {
+        // 1. App Windows
+        val shellState = ShellClient.state(this)
+        val wirelessPaired = ShellClient.supported() && WirelessSetup.isPaired(this)
+        val appsSummary = when {
+            !ShellClient.supported() -> "YouTube & Cinema ready"
+            shellState == ShellClient.State.READY -> "Shizuku ready"
+            wirelessPaired -> "Wireless debugging paired"
+            else -> "Pair wireless or Shizuku"
+        }
+        val (appsNote, shizukuAction) = when {
+            !ShellClient.supported() -> "Built-in YouTube & Cinema work right away. Phone apps need Android 11+." to null
+            shellState == ShellClient.State.READY -> "Shizuku active. Pair Wireless debugging anytime as backup." to null
+            wirelessPaired -> "Connected over Wi-Fi." to
+                if (shellState == ShellClient.State.NOT_RUNNING || shellState == ShellClient.State.NO_PERMISSION) "Open Shizuku" else null
+            else -> when (shellState) {
+                ShellClient.State.NOT_INSTALLED -> "Pair Wireless debugging (no Shizuku needed) or install Shizuku." to "Install Shizuku"
+                ShellClient.State.NOT_RUNNING -> "Pair Wireless debugging or start Shizuku." to "Open Shizuku"
+                ShellClient.State.NO_PERMISSION -> "Grant VYRA permission in Shizuku or pair Wireless." to "Grant permission"
+                else -> "" to null
+            }
+        }
+        categoryCard(parent, "apps", GlassUi.Icon.APPS, TINT_BLUE, "App Windows", appsSummary) {
+            if (appsNote.isNotEmpty()) addView(body(appsNote, bottom = 10))
             if (ShellClient.supported()) {
-                val wLabel = if (wirelessPaired) "Wireless debugging options (Paired)" else "Pair Wireless debugging (No Shizuku)"
-                addView(pill(wLabel, Pill.Tinted) {
+                val wLabel = if (wirelessPaired) "Wireless debugging options" else "Pair Wireless debugging"
+                addView(actionPill(wLabel) {
                     WirelessSetup.showDialog(
                         this@StartActivity,
                         requestNotifPermission = {
@@ -180,19 +327,20 @@ class StartActivity : ComponentActivity() {
                         },
                         onStatus = ::onWirelessStatus,
                     )
-                }, params(bottom = if (shizukuAction != null) 10 else 0))
+                }, params(bottom = if (shizukuAction != null) 8 else 0))
             }
-            if (shizukuAction != null) addView(pill(shizukuAction, Pill.Tinted) { resolve(state) })
+            if (shizukuAction != null) addView(actionPill(shizukuAction) { resolve(shellState) })
         }
 
-        card {
-            addView(label("Hand tracking & camera", 17f, 700, TEXT))
-            addView(body("Keep the rear camera uncovered. First launch starts an iOS-style hand & pinch calibration setup."))
-            addView(divider())
+        // 2. Hand Tracking & Camera
+        val handsSummary = if (prefs.hands) "On · Pinch & stabilization" else "Off · Tap to enable"
+        categoryCard(parent, "hands", GlassUi.Icon.HAND, TINT_GREEN, "Hand Tracking & Camera", handsSummary) {
             addView(toggleRow("Hand tracking (pinch)", prefs.hands) { checked ->
-                if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                     cameraPermission.launch(Manifest.permission.CAMERA)
-                else prefs.hands = checked
+                } else {
+                    prefs.hands = checked
+                }
             })
             addView(divider())
             addView(toggleRow("Gaze to select", prefs.dwell) { prefs.dwell = it })
@@ -204,17 +352,16 @@ class StartActivity : ComponentActivity() {
             addView(toggleRow("Wide camera (CameraX)", prefs.wideCamera) { prefs.wideCamera = it })
             addView(divider())
             addView(toggleRow("Sticky world stabilization", prefs.stickyWorld) { prefs.stickyWorld = it })
-            addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(12) })
-            addView(pill(if (prefs.tutorialDone) "Recalibrate hand & pinch" else "Start hand calibration setup", Pill.Tinted) {
+            addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(10) })
+            addView(actionPill(if (prefs.tutorialDone) "Recalibrate hand & pinch" else "Start hand calibration setup") {
                 prefs.tutorialDone = false
                 enter(false)
             })
         }
 
-        card {
-            addView(label("Room tracking", 17f, 700, TEXT))
-            addView(body("Place windows in your room with ARCore. On other phones, the camera uses visible details to estimate motion. A well-lit room works best."))
-            addView(divider())
+        // 3. Room Tracking
+        val roomSummary = if (prefs.room) "ARCore active" else "Visual motion tracking"
+        categoryCard(parent, "room", GlassUi.Icon.LAYERS, TINT_CYAN, "Room Tracking", roomSummary) {
             addView(toggleRow("Use ARCore when available", prefs.room) { prefs.room = it })
             addView(divider())
             addView(toggleRow("Aim with hand in headset", prefs.handPointer) { prefs.handPointer = it })
@@ -222,30 +369,31 @@ class StartActivity : ComponentActivity() {
             addView(toggleRow("Tracking diagnostics", prefs.diagnostics) { prefs.diagnostics = it })
         }
 
-        card {
-            addView(label("Mac / PC screen", 17f, 700, TEXT))
-            addView(body(
-                "Enter your 8-digit code from VYRA on Mac (interactive control), or type usb / PC IP (e.g. 192.168.1.20) for Loomis H.264 stream. Leave empty to turn off.",
-            ))
+        // 4. Mac / PC Screen
+        val pcRaw = prefs.pcAddress.trim()
+        val pcSummary = when {
+            pcRaw.isEmpty() -> "Tap to pair Mac code or PC"
+            PcStreamProtocol.isMacCode(pcRaw) -> "Mac paired ($pcRaw)"
+            pcRaw.equals(PcStreamProtocol.USB_ALIAS, ignoreCase = true) -> "Windows PC · USB"
+            else -> "PC stream · $pcRaw"
+        }
+        categoryCard(parent, "pc", GlassUi.Icon.MONITOR, TINT_VIOLET, "Mac / PC Screen", pcSummary) {
             val input = EditText(this@StartActivity).apply {
                 hint = "8-digit Mac code, usb, or 192.168.1.20"
-                setHintTextColor(TEXT_3)
+                setHintTextColor(TEXT_MUTED)
                 setTextColor(TEXT)
-                textSize = 16f
+                textSize = 15f
                 typeface = resources.getFont(R.font.inter)
                 isSingleLine = true
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 imeOptions = EditorInfo.IME_ACTION_DONE
                 setText(prefs.pcAddress)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat()
-                    setColor(FIELD)
-                }
-                setPadding(dp(16), dp(13), dp(16), dp(13))
+                background = GlassUi.inputFieldDrawable(this@StartActivity)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
             }
             addView(input, MATCH_PARENT, WRAP_CONTENT)
-            val status = label("", 13f, 500, TEXT_2).apply {
-                setPadding(dp(2), dp(8), 0, 0)
+            val status = label("", 12.5f, 500, TEXT_SUB).apply {
+                setPadding(dp(2), dp(6), 0, 0)
                 visibility = View.GONE
             }
             fun showStatus(text: String) {
@@ -258,23 +406,23 @@ class StartActivity : ComponentActivity() {
                 val usb = raw.equals(PcStreamProtocol.USB_ALIAS, ignoreCase = true)
                 val parsed = PcStreamProtocol.parseAddress(raw)
                 when {
-                    raw.isEmpty() -> { prefs.pcAddress = ""; showStatus("Off: no remote screen") }
-                    mac -> { prefs.pcAddress = raw; showStatus("Saved: Mac companion (code paired)") }
+                    raw.isEmpty() -> { prefs.pcAddress = ""; showStatus("Off") }
+                    mac -> { prefs.pcAddress = raw; showStatus("Mac companion paired") }
                     usb -> {
                         prefs.pcAddress = PcStreamProtocol.USB_ALIAS
                         if (input.text.toString() != PcStreamProtocol.USB_ALIAS) {
                             input.setText(PcStreamProtocol.USB_ALIAS)
                             input.setSelection(PcStreamProtocol.USB_ALIAS.length)
                         }
-                        showStatus("Saved: Windows PC over USB (port 47777)")
+                        showStatus("Windows PC over USB (port 47777)")
                     }
                     parsed != null -> {
                         val value = "${parsed.first}:${parsed.second}"
                         prefs.pcAddress = value
                         if (input.text.toString() != value) { input.setText(value); input.setSelection(value.length) }
-                        showStatus("Saved: PC stream at $value")
+                        showStatus("PC stream at $value")
                     }
-                    else -> showStatus("Enter an 8-digit Mac code, usb, or an IP like 192.168.1.20")
+                    else -> showStatus("Enter 8-digit Mac code, usb, or IP")
                 }
             }
             savePc = { save() }
@@ -282,36 +430,29 @@ class StartActivity : ComponentActivity() {
             input.setOnEditorActionListener { _, _, _ -> save(); input.clearFocus(); true }
             if (prefs.pcAddress.isNotEmpty()) save()
             addView(status)
-            addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12) })
+            addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(10) })
             addView(toggleRow("Open screen when VR starts", prefs.pcAuto) { prefs.pcAuto = it })
         }
 
-        if (Build.VERSION.SDK_INT >= 29) {
-            card {
-                addView(label("Demo video", 17f, 700, TEXT))
-                addView(body("Records a flat 1080p video of the session to Movies/VYRA when you leave VR."))
-                addView(divider())
-                addView(toggleRow("Record demo video", prefs.demo) { prefs.demo = it })
-            }
+        // 5. Video & Updates
+        val updateSummary = when (val u = updateStatus) {
+            is GitHubUpdater.Status.Checking -> "Checking GitHub…"
+            is GitHubUpdater.Status.UpToDate -> "Up to date (v${u.version})"
+            is GitHubUpdater.Status.Downloading -> "Downloading ${u.tag} (${u.percent}%)"
+            is GitHubUpdater.Status.Installing -> "Installing ${u.tag}…"
+            is GitHubUpdater.Status.ReadyToInstall -> "Ready to install ${u.release.tag}"
+            is GitHubUpdater.Status.Failed -> u.message
+            GitHubUpdater.Status.Idle -> "v${BuildConfig.VERSION_NAME} · Auto-update on"
         }
-
-        card {
-            addView(label("App updates", 17f, 700, TEXT))
-            val statusMsg = when (val u = updateStatus) {
-                is GitHubUpdater.Status.Checking -> "Checking GitHub releases…"
-                is GitHubUpdater.Status.UpToDate -> "Up to date (v${u.version})"
-                is GitHubUpdater.Status.Downloading -> "Downloading ${u.tag} (${u.percent}%)"
-                is GitHubUpdater.Status.Installing -> "Installing ${u.tag} automatically…"
-                is GitHubUpdater.Status.ReadyToInstall -> u.message
-                is GitHubUpdater.Status.Failed -> u.message
-                GitHubUpdater.Status.Idle -> "Installed: v${BuildConfig.VERSION_NAME} · checks GitHub releases automatically."
+        categoryCard(parent, "updates", GlassUi.Icon.UPDATE, TEXT, "Video & Updates", updateSummary) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                addView(toggleRow("Record 1080p demo video", prefs.demo) { prefs.demo = it })
+                addView(divider())
             }
-            addView(body(statusMsg))
-            addView(divider())
-            addView(toggleRow("Auto-check & update from GitHub", prefs.autoUpdate) { prefs.autoUpdate = it })
-            addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(12) })
+            addView(toggleRow("Auto-update from GitHub", prefs.autoUpdate) { prefs.autoUpdate = it })
+            addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(10) })
             val btnTitle = if (updateStatus is GitHubUpdater.Status.ReadyToInstall) "Install update now" else "Check for updates"
-            addView(pill(btnTitle, Pill.Tinted) {
+            addView(actionPill(btnTitle) {
                 val cur = updateStatus
                 if (cur is GitHubUpdater.Status.ReadyToInstall) {
                     GitHubUpdater.launchSystemInstaller(this@StartActivity, cur.file)
@@ -325,15 +466,121 @@ class StartActivity : ComponentActivity() {
                 }
             })
         }
-
-        list.addView(pill("Start VR", Pill.Primary) { enter(true) }, params(top = 8))
-        list.addView(pill("Try without a headset", Pill.Secondary) { enter(false) }, params(top = 12))
-        list.addView(label("VYRA v${BuildConfig.VERSION_NAME} · Select Exit on the bottom toolbar or use Back.", 13f, 400, TEXT_3).apply {
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 1.15f)
-            setPadding(dp(8), dp(16), dp(8), 0)
-        })
     }
+
+    private fun toggleCategory(key: String) {
+        if (!expanded.add(key)) expanded.remove(key)
+        render()
+    }
+
+    private fun categoryCard(
+        parent: LinearLayout,
+        key: String,
+        icon: GlassUi.Icon,
+        tint: Int,
+        title: String,
+        subtitle: String,
+        buildBody: LinearLayout.() -> Unit,
+    ) {
+        val isOpen = key in expanded
+        glassCard(parent, radiusDp = 22f, padV = 12, bottom = 10) {
+            val header = LinearLayout(this@StartActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                setOnClickListener { toggleCategory(key) }
+            }
+            // Bare category icon — zero border, zero box background
+            val iconView = ImageView(this@StartActivity).apply {
+                setImageDrawable(GlassUi.vectorIcon(this@StartActivity, icon, 20f, tint))
+            }
+            header.addView(iconView, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(12) })
+
+            val textCol = LinearLayout(this@StartActivity).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(label(title, 15f, 600, TEXT))
+            textCol.addView(label(subtitle, 12.5f, 400, TEXT_SUB).apply { setPadding(0, dp(2), 0, 0) })
+            header.addView(textCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+
+            val chevron = ImageView(this@StartActivity).apply {
+                setImageDrawable(
+                    GlassUi.vectorIcon(
+                        this@StartActivity,
+                        GlassUi.Icon.CHEVRON,
+                        16f,
+                        TEXT_MUTED,
+                        rotationDeg = if (isOpen) 90f else 0f,
+                    ),
+                )
+            }
+            header.addView(chevron, LinearLayout.LayoutParams(dp(18), dp(18)))
+            addView(header, params())
+
+            if (isOpen) {
+                addView(
+                    divider().apply {
+                        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, (resources.displayMetrics.density * 0.6f).toInt()))
+                            .apply { setMargins(0, dp(10), 0, dp(10)) }
+                    },
+                )
+                val bodyCol = LinearLayout(this@StartActivity).apply { orientation = LinearLayout.VERTICAL }
+                bodyCol.buildBody()
+                addView(bodyCol, params())
+            }
+        }
+    }
+
+    private fun glassCard(
+        parent: LinearLayout,
+        radiusDp: Float = 24f,
+        padV: Int = 14,
+        bottom: Int = 12,
+        build: LinearLayout.() -> Unit,
+    ) {
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(padV), dp(16), dp(padV))
+            background = GlassUi.glassCardDrawable(this@StartActivity, radiusDp = radiusDp, topAlpha = 0x20, bottomAlpha = 0x0B)
+            build()
+        }
+        parent.addView(view, params(bottom = bottom))
+    }
+
+    private fun iconPill(
+        title: String,
+        icon: GlassUi.Icon,
+        primary: Boolean,
+        action: () -> Unit,
+    ): View {
+        val height = if (primary) 50 else 44
+        val fg = if (primary) 0xFF0A0B0F.toInt() else TEXT
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(height)
+            background = if (primary) GlassUi.primaryPillDrawable(this@StartActivity)
+            else GlassUi.glassPillDrawable(this@StartActivity, radiusDp = 22f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+
+            val iv = ImageView(this@StartActivity).apply {
+                setImageDrawable(GlassUi.vectorIcon(this@StartActivity, icon, if (primary) 19f else 17f, fg))
+            }
+            addView(iv, LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) })
+            addView(label(title, if (primary) 15.5f else 14f, if (primary) 700 else 600, fg))
+        }
+    }
+
+    private fun actionPill(title: String, primary: Boolean = false, action: () -> Unit): View =
+        label(title, 14f, 600, if (primary) 0xFF0A0B0F.toInt() else TEXT).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            background = if (primary) GlassUi.primaryPillDrawable(this@StartActivity)
+            else GlassUi.glassPillDrawable(this@StartActivity, radiusDp = 21f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+        }
 
     private fun enter(stereo: Boolean) {
         savePc?.invoke()
@@ -342,7 +589,9 @@ class StartActivity : ComponentActivity() {
         if (needCamera) {
             pendingStereo = stereo
             launchCameraPermission.launch(Manifest.permission.CAMERA)
-        } else launch(stereo)
+        } else {
+            launch(stereo)
+        }
     }
 
     private fun launch(stereo: Boolean) {
@@ -366,20 +615,9 @@ class StartActivity : ComponentActivity() {
         if (opened.isFailure) Toast.makeText(this, "Couldn't open Shizuku", Toast.LENGTH_SHORT).show()
     }
 
-    private enum class Pill { Primary, Secondary, Tinted }
-
-    private fun card(build: LinearLayout.() -> Unit) {
-        val view = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(CARD) }
-            build()
-        }
-        list.addView(view, params(bottom = 14))
-    }
-
-    private fun body(value: String, bottom: Int = 12) = label(value, 15f, 400, TEXT_2).apply {
-        setPadding(0, dp(4), 0, dp(bottom)); setLineSpacing(0f, 1.14f)
+    private fun body(value: String, bottom: Int = 10) = label(value, 13.5f, 400, TEXT_SUB).apply {
+        setPadding(0, dp(2), 0, dp(bottom))
+        setLineSpacing(0f, 1.15f)
     }
 
     private fun divider() = View(this).apply {
@@ -389,11 +627,12 @@ class StartActivity : ComponentActivity() {
 
     private fun toggleRow(title: String, value: Boolean, change: (Boolean) -> Unit): View {
         val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(11), 0, dp(11))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(9), 0, dp(9))
         }
         row.addView(
-            label(title, 16f, 400, TEXT).apply { setLineSpacing(0f, 1.12f) },
+            label(title, 14.5f, 400, TEXT).apply { setLineSpacing(0f, 1.12f) },
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
         )
         row.addView(
@@ -403,27 +642,13 @@ class StartActivity : ComponentActivity() {
         return row
     }
 
-    private fun pill(value: String, style: Pill, action: () -> Unit): View {
-        val height = if (style == Pill.Tinted) 44 else 52
-        return label(value, if (style == Pill.Tinted) 15f else 17f, 600, if (style == Pill.Primary) Color.BLACK else TEXT).apply {
-            gravity = Gravity.CENTER
-            minHeight = dp(height)
-            val shape = GradientDrawable().apply {
-                cornerRadius = dp(height / 2).toFloat()
-                setColor(when (style) { Pill.Primary -> Color.WHITE; Pill.Secondary -> CARD; Pill.Tinted -> FIELD })
-            }
-            val ripple = if (style == Pill.Primary) 0x29000000 else 0x24FFFFFF
-            background = RippleDrawable(ColorStateList.valueOf(ripple), shape, null)
-            isClickable = true; isFocusable = true
-            setOnClickListener { action() }
-        }
-    }
-
     private fun label(value: String, size: Float, weight: Int, color: Int) = TextView(this).apply {
-        text = value; textSize = size
+        text = value
+        textSize = size
         typeface = resources.getFont(R.font.inter)
         fontVariationSettings = "'wght' $weight"
-        setTextColor(color); setLineSpacing(0f, 1.12f)
+        setTextColor(color)
+        setLineSpacing(0f, 1.12f)
     }
 
     private fun params(top: Int = 0, bottom: Int = 0) =
@@ -433,10 +658,13 @@ class StartActivity : ComponentActivity() {
 
     private companion object {
         val TEXT = 0xFFFFFFFF.toInt()
-        val TEXT_2 = 0xFF98989F.toInt()
-        val TEXT_3 = 0xFF8E8E93.toInt()
-        val CARD = 0xFF1C1C1E.toInt()
-        val FIELD = 0xFF2C2C2E.toInt()
-        val SEPARATOR = 0xFF38383A.toInt()
+        val TEXT_SUB = 0xB8FFFFFF.toInt()
+        val TEXT_MUTED = 0x80FFFFFF.toInt()
+        val SEPARATOR = 0x24FFFFFF.toInt()
+        val GREEN = 0xFF30D158.toInt()
+        val TINT_BLUE = 0xFF7DD3FC.toInt()
+        val TINT_GREEN = 0xFF6EE7B7.toInt()
+        val TINT_CYAN = 0xFF67E8F9.toInt()
+        val TINT_VIOLET = 0xFFC4B5FD.toInt()
     }
 }
