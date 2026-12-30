@@ -53,6 +53,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stop("Click Start sharing to connect wirelessly over Wi-Fi.")
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -276,13 +278,31 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private static func hasControlPermission() -> Bool {
-        AXIsProcessTrusted() && CGPreflightPostEventAccess()
+        AXIsProcessTrusted()
+    }
+
+    @objc private func appDidBecomeActive() {
+        checkPendingPermission()
+    }
+
+    private func checkPendingPermission() {
+        guard awaitingControlPermission else { return }
+        if Self.hasControlPermission() {
+            awaitingControlPermission = false
+            permissionTimer?.invalidate()
+            permissionTimer = nil
+            control.state = .on
+            server?.setInputEnabled(true)
+            message.stringValue = server != nil
+                ? "Your phone can control the mouse and send navigation keys."
+                : "Remote control enabled. Start sharing to connect your phone."
+        }
     }
 
     private func startPermissionWatch() {
         permissionTimer?.invalidate()
         awaitingControlPermission = true
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] timer in
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
             DispatchQueue.main.async {
                 guard let self else { timer.invalidate(); return }
                 if !self.awaitingControlPermission {
@@ -290,16 +310,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.permissionTimer = nil
                     return
                 }
-                if Self.hasControlPermission() {
-                    self.awaitingControlPermission = false
-                    timer.invalidate()
-                    self.permissionTimer = nil
-                    self.control.state = .on
-                    self.server?.setInputEnabled(true)
-                    self.message.stringValue = self.server != nil
-                        ? "Your phone can control the mouse and send navigation keys."
-                        : "Remote control enabled. Start sharing to connect your phone."
-                }
+                self.checkPendingPermission()
             }
         }
     }
@@ -308,15 +319,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if control.state == .on {
             if !Self.hasControlPermission() {
                 let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                let axOk = AXIsProcessTrustedWithOptions(options)
-                let postOk = CGPreflightPostEventAccess() || CGRequestPostEventAccess()
-                if !(axOk && postOk) {
+                if !AXIsProcessTrustedWithOptions(options) {
                     control.state = .off
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                         NSWorkspace.shared.open(url)
                     }
                     startPermissionWatch()
-                    message.stringValue = "Enable VYRA in Accessibility (if already ON, toggle OFF then ON)."
+                    message.stringValue = "Enable VYRA in Accessibility (if already listed, remove − and re-add + or toggle OFF/ON)."
                     return
                 }
             }
