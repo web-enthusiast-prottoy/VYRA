@@ -20,10 +20,20 @@ private struct Request {
             guard headers[name] == nil else { return nil }
             headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        guard let host = headers["host"], ["127.0.0.1:\(port)", "localhost:\(port)"].contains(host),
+        guard let host = headers["host"], Self.isAllowedHost(host, port: port),
               headers["transfer-encoding"] == nil, (headers["content-length"] ?? "0") == "0",
               headers["origin"] == nil || headers["origin"] == "http://\(host)",
               headers["sec-fetch-site"] != "cross-site" else { return nil }
+    }
+
+    private static func isAllowedHost(_ host: String, port: UInt16) -> Bool {
+        let suffix = ":\(port)"
+        guard host.hasSuffix(suffix) else { return false }
+        let name = String(host.dropLast(suffix.count))
+        if name == "127.0.0.1" || name == "localhost" || name.hasSuffix(".local") { return !name.isEmpty }
+        if name.hasPrefix("[") && name.hasSuffix("]") { return name.count > 2 }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { UInt8($0) != nil }
     }
 }
 
@@ -59,6 +69,8 @@ final class Server {
     private var sequence = 0
     private var inputEnabled = false
     private var stopped = false
+    private var badCodeCount = 0
+    private var blockedUntil = Date.distantPast
 
     init(code: String, viewer: Data, display: CGDirectDisplayID, size: CGSize, onRevoked: @escaping () -> Void = {}) throws {
         self.prefix = "/\(code)/"
@@ -67,9 +79,9 @@ final class Server {
         self.onRevoked = onRevoked
         pointer = Pointer(display: display, queue: queue)
         let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Self.port)!)
         parameters.allowLocalEndpointReuse = true
-        listener = try NWListener(using: parameters)
+        listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: Self.port)!)
+        listener.service = NWListener.Service(type: "_vyra._tcp")
     }
 
     func start(onReady: @escaping () -> Void, onError: @escaping (NWError) -> Void) {
@@ -149,7 +161,16 @@ final class Server {
 
     private func respond(to request: Request) -> Response {
         let missing = Response(status: "404 Not Found")
-        guard request.target.hasPrefix(prefix) else { return missing }
+        if Date() < blockedUntil { return Response(status: "429 Too Many Requests") }
+        guard request.target.hasPrefix(prefix) else {
+            badCodeCount += 1
+            if badCodeCount >= 20 {
+                badCodeCount = 0
+                blockedUntil = Date().addingTimeInterval(2)
+            }
+            return missing
+        }
+        badCodeCount = 0
         let path = request.target.dropFirst(prefix.count)
         if inputEnabled && !AXIsProcessTrusted() {
             inputEnabled = false

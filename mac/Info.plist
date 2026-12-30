@@ -21,6 +21,12 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>VYRA shares the display you choose with your paired USB viewer.</string>
+    <string>VYRA shares the display you choose with your paired viewer.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>VYRA shares your display with your paired Android device over your local Wi-Fi network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_vyra._tcp</string>
+    </array>
 </dict>
 </plist>

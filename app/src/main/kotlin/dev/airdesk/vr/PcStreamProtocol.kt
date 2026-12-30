@@ -9,21 +9,54 @@ import kotlin.math.round
  */
 object PcStreamProtocol {
     const val DEFAULT_PORT = 47777
+    const val MAC_PORT = 8765
     const val USB_ALIAS = "usb"
     const val USB_HOST = "127.0.0.1"
     const val LOGICAL_LONG = 1440
 
+    data class MacTarget(val code: String, val host: String?, val port: Int = MAC_PORT)
+
     fun isUsb(host: String) = host == USB_HOST
 
-    /** Returns true when input is an 8-digit mac/VYRA.app pairing code. */
-    fun isMacCode(input: String): Boolean = input.trim().matches(Regex("[0-9]{8}"))
+    /** Returns true when input is an 8-digit mac/VYRA.app pairing code (with optional wireless host). */
+    fun isMacCode(input: String): Boolean = parseMacTarget(input) != null
+
+    /**
+     * Parses a Mac companion pairing string:
+     * - `12345678` (auto USB or Wi-Fi Bonjour discovery)
+     * - `12345678@192.168.1.20` or `12345678@192.168.1.20:8765`
+     * - `192.168.1.20@12345678` or `12345678 192.168.1.20`
+     */
+    fun parseMacTarget(input: String): MacTarget? {
+        val s = input.trim()
+        if (s.isEmpty()) return null
+        if (s.matches(Regex("[0-9]{8}"))) return MacTarget(code = s, host = null, port = MAC_PORT)
+        val parts = when {
+            s.count { it == '@' } == 1 -> s.split('@').map { it.trim() }
+            Regex("\\s+").containsMatchIn(s) -> s.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            else -> return null
+        }
+        if (parts.size != 2) return null
+        val (code, rawHost) = when {
+            parts[0].matches(Regex("[0-9]{8}")) -> parts[0] to parts[1]
+            parts[1].matches(Regex("[0-9]{8}")) -> parts[1] to parts[0]
+            else -> return null
+        }
+        val parsedHost = parseHostOnly(rawHost, MAC_PORT) ?: return null
+        return MacTarget(code = code, host = parsedHost.first, port = parsedHost.second)
+    }
 
     val HELLO = byteArrayOf('V'.code.toByte(), 'S'.code.toByte(), 'C'.code.toByte(), '1'.code.toByte())
 
     fun parseAddress(input: String, defaultPort: Int = DEFAULT_PORT): Pair<String, Int>? {
-        var s = input.trim()
-        if (s.isEmpty() || isMacCode(s)) return null
+        val s = input.trim()
+        if (s.isEmpty() || parseMacTarget(s) != null) return null
         if (s.equals(USB_ALIAS, ignoreCase = true)) return USB_HOST to defaultPort
+        return parseHostOnly(s, defaultPort)
+    }
+
+    private fun parseHostOnly(input: String, defaultPort: Int): Pair<String, Int>? {
+        var s = input.trim()
         var port = defaultPort
         var bracketed = false
         if (s.startsWith("[")) {

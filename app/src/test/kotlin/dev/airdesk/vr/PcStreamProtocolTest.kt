@@ -18,6 +18,29 @@ class PcStreamProtocolTest {
         assertNull(PcStreamProtocol.parseAddress("13572468"))
     }
 
+    @Test fun macWirelessTargetParsing() {
+        assertEquals(PcStreamProtocol.MacTarget("13572468", null, 8765), PcStreamProtocol.parseMacTarget("13572468"))
+        assertEquals(
+            PcStreamProtocol.MacTarget("13572468", "192.168.1.20", 8765),
+            PcStreamProtocol.parseMacTarget("13572468@192.168.1.20"),
+        )
+        assertEquals(
+            PcStreamProtocol.MacTarget("13572468", "192.168.1.20", 9000),
+            PcStreamProtocol.parseMacTarget("13572468@192.168.1.20:9000"),
+        )
+        assertEquals(
+            PcStreamProtocol.MacTarget("13572468", "192.168.1.20", 8765),
+            PcStreamProtocol.parseMacTarget("192.168.1.20@13572468"),
+        )
+        assertEquals(
+            PcStreamProtocol.MacTarget("13572468", "192.168.1.20", 8765),
+            PcStreamProtocol.parseMacTarget("13572468 192.168.1.20"),
+        )
+        assertNull(PcStreamProtocol.parseAddress("13572468@192.168.1.20"))
+        assertNull(PcStreamProtocol.parseMacTarget("192.168.1.20"))
+        assertNull(PcStreamProtocol.parseMacTarget("13572468@"))
+    }
+
     @Test fun addressNeedsNoPort() {
         assertEquals("192.168.1.20" to PcStreamProtocol.DEFAULT_PORT, PcStreamProtocol.parseAddress("192.168.1.20"))
         assertEquals("my-pc.local" to PcStreamProtocol.DEFAULT_PORT, PcStreamProtocol.parseAddress("my-pc.local"))

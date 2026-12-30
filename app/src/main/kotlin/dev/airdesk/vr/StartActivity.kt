@@ -439,15 +439,17 @@ class StartActivity : ComponentActivity() {
 
         // 4. Mac / PC Screen
         val pcRaw = prefs.pcAddress.trim()
+        val macParsed = PcStreamProtocol.parseMacTarget(pcRaw)
         val pcSummary = when {
-            pcRaw.isEmpty() -> "Tap to pair Mac code or PC"
-            PcStreamProtocol.isMacCode(pcRaw) -> "Mac paired ($pcRaw)"
+            pcRaw.isEmpty() -> "Tap to pair Mac over Wi-Fi or PC"
+            macParsed != null && macParsed.host != null -> "Mac Wi-Fi (${macParsed.code}@${macParsed.host})"
+            macParsed != null -> "Mac paired (${macParsed.code} · Wi-Fi or USB)"
             pcRaw.equals(PcStreamProtocol.USB_ALIAS, ignoreCase = true) -> "Windows PC · USB"
             else -> "PC stream · $pcRaw"
         }
         categoryCard(parent, "pc", GlassUi.Icon.MONITOR, TINT_VIOLET, "Mac / PC Screen", pcSummary) {
             val input = EditText(this@StartActivity).apply {
-                hint = "8-digit Mac code, usb, or 192.168.1.20"
+                hint = "Mac: code@IP or 8-digit code · PC: IP or usb"
                 setHintTextColor(TEXT_MUTED)
                 setTextColor(TEXT)
                 textSize = 15f
@@ -470,12 +472,26 @@ class StartActivity : ComponentActivity() {
             }
             fun save() {
                 val raw = input.text.toString().trim()
-                val mac = PcStreamProtocol.isMacCode(raw)
+                val mac = PcStreamProtocol.parseMacTarget(raw)
                 val usb = raw.equals(PcStreamProtocol.USB_ALIAS, ignoreCase = true)
                 val parsed = PcStreamProtocol.parseAddress(raw)
                 when {
                     raw.isEmpty() -> { prefs.pcAddress = ""; showStatus("Off") }
-                    mac -> { prefs.pcAddress = raw; showStatus("Mac companion paired") }
+                    mac != null -> {
+                        val normalized = if (mac.host != null) {
+                            if (mac.port == PcStreamProtocol.MAC_PORT) "${mac.code}@${mac.host}"
+                            else "${mac.code}@${mac.host}:${mac.port}"
+                        } else mac.code
+                        prefs.pcAddress = normalized
+                        if (input.text.toString() != normalized) {
+                            input.setText(normalized)
+                            input.setSelection(normalized.length)
+                        }
+                        showStatus(
+                            if (mac.host != null) "Mac wireless paired (${mac.code} @ ${mac.host})"
+                            else "Mac paired (${mac.code} · Wi-Fi or USB)",
+                        )
+                    }
                     usb -> {
                         prefs.pcAddress = PcStreamProtocol.USB_ALIAS
                         if (input.text.toString() != PcStreamProtocol.USB_ALIAS) {
@@ -490,7 +506,7 @@ class StartActivity : ComponentActivity() {
                         if (input.text.toString() != value) { input.setText(value); input.setSelection(value.length) }
                         showStatus("PC stream at $value")
                     }
-                    else -> showStatus("Enter 8-digit Mac code, usb, or IP")
+                    else -> showStatus("Enter code@IP, 8-digit Mac code, usb, or PC IP")
                 }
             }
             savePc = { save() }

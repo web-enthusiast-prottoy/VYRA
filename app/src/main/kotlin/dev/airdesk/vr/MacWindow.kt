@@ -1,18 +1,31 @@
 package dev.airdesk.vr
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.opengl.GLES30.*
 import android.opengl.GLUtils
 import android.os.SystemClock
+import java.net.Inet4Address
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 
 /**
  * Floating 3D window for VYRA's native macOS companion (mac/VYRA.app via MacLink HTTP/MJPEG).
- * Supports interactive click, drag, and scroll when "Allow remote control" is enabled on the Mac.
+ * Connects wirelessly over Wi-Fi (direct IP or Bonjour `_vyra._tcp.`) or over USB (`127.0.0.1`),
+ * and supports interactive click, drag, and scroll when "Allow remote control" is enabled on the Mac.
  */
-class MacWindow(private val code: String, private val post: (() -> Unit) -> Unit) : Window3D(externalTexture = false) {
+class MacWindow(
+    private val context: Context,
+    private val code: String,
+    private val host: String?,
+    private val port: Int,
+    private val post: (() -> Unit) -> Unit,
+) : Window3D(externalTexture = false) {
     private var link: MacLink? = null
+    private var nsdManager: NsdManager? = null
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val pendingBitmap = AtomicReference<Bitmap?>(null)
     private var texW = 0
     private var texH = 0
@@ -25,7 +38,7 @@ class MacWindow(private val code: String, private val post: (() -> Unit) -> Unit
     private var lastV = 0f
     private var lastMove = 0L
 
-    @Volatile var detail = "Connecting over USB"
+    @Volatile var detail = if (host != null) "Connecting to $host" else "Searching Wi-Fi & USB"
         private set
     @Volatile var controlEnabled = false
         private set
@@ -73,8 +86,8 @@ class MacWindow(private val code: String, private val post: (() -> Unit) -> Unit
 
     private fun startLink() {
         if (link != null) return
-        detail = "Connecting over USB"
-        link = MacLink(code) { bitmap, state, enabled ->
+        detail = if (host != null) "Connecting to $host" else "Searching Wi-Fi & USB"
+        link = MacLink(code, host, port) { bitmap, state, enabled ->
             val oldDetail = detail
             val oldCtrl = controlEnabled
             detail = state
@@ -99,10 +112,54 @@ class MacWindow(private val code: String, private val post: (() -> Unit) -> Unit
                 post { if (!closed) onChanged?.invoke() }
             }
         }
+        if (host == null) startDiscovery()
         onChanged?.invoke()
     }
 
+    private fun startDiscovery() {
+        val mgr = runCatching { context.getSystemService(NsdManager::class.java) }.getOrNull() ?: return
+        nsdManager = mgr
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) = Unit
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                runCatching { mgr.stopServiceDiscovery(this) }
+            }
+            override fun onDiscoveryStopped(serviceType: String) = Unit
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (closed || link == null) return
+                @Suppress("DEPRECATION")
+                runCatching {
+                    mgr.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            @Suppress("DEPRECATION")
+                            val addr = info.host ?: return
+                            if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                                addr.hostAddress?.let { link?.setDiscoveredHost(it) }
+                            }
+                        }
+                    })
+                }
+            }
+        }
+        discoveryListener = listener
+        runCatching { mgr.discoverServices("_vyra._tcp.", NsdManager.PROTOCOL_DNS_SD, listener) }
+    }
+
+    private fun stopDiscovery() {
+        val mgr = nsdManager
+        val listener = discoveryListener
+        nsdManager = null
+        discoveryListener = null
+        if (mgr != null && listener != null) {
+            runCatching { mgr.stopServiceDiscovery(listener) }
+        }
+    }
+
     private fun stopLink() {
+        stopDiscovery()
         link?.close()
         link = null
         pendingBitmap.getAndSet(null)?.recycle()

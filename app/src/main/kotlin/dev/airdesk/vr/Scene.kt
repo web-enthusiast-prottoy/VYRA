@@ -23,7 +23,7 @@ import kotlin.math.sin
 
 /** Spatial VR UI (Loomis-style OpenGL ES 3.0 scene) + interactive 4-step hand tutorial. GL thread only. */
 class Scene(
-    context: Context,
+    private val context: Context,
     private val prefs: Prefs,
     private val shell: ShellClient,
     private val thermal: ThermalGuard,
@@ -138,6 +138,8 @@ class Scene(
     private var pcHost = ""
     private var pcPort = PcStreamProtocol.DEFAULT_PORT
     private var macCode = ""
+    private var macHost: String? = null
+    private var macPort = PcStreamProtocol.MAC_PORT
     private var pcFailuresSeen = 0
     private var pcHiddenSince = 0L
     private var prevEnvBeforeTutorial = prefs.environment
@@ -227,10 +229,12 @@ class Scene(
 
     private fun refreshPcConfig() {
         val raw = prefs.pcAddress.trim()
-        if (PcStreamProtocol.isMacCode(raw)) {
-            macCode = raw; pcHost = ""; pcPort = PcStreamProtocol.DEFAULT_PORT
+        val mac = PcStreamProtocol.parseMacTarget(raw)
+        if (mac != null) {
+            macCode = mac.code; macHost = mac.host; macPort = mac.port
+            pcHost = ""; pcPort = PcStreamProtocol.DEFAULT_PORT
         } else {
-            macCode = ""
+            macCode = ""; macHost = null; macPort = PcStreamProtocol.MAC_PORT
             val parsed = PcStreamProtocol.parseAddress(raw)
             if (parsed != null) { pcHost = parsed.first; pcPort = parsed.second }
             else { pcHost = ""; pcPort = PcStreamProtocol.DEFAULT_PORT }
@@ -1034,7 +1038,8 @@ class Scene(
         })
         label(home, "Local Cinema (Video)", 0.305f, 0.255f, 0.036f, 650, 26f).z = 0.008f
         val placeText = when {
-            macCode.isNotEmpty() -> "Mac companion over USB (code paired)"
+            macCode.isNotEmpty() && macHost != null -> "Mac over Wi-Fi ($macHost)"
+            macCode.isNotEmpty() -> "Mac companion (Wi-Fi or USB)"
             pcHost.isEmpty() -> "No Mac code or PC address set yet"
             PcStreamProtocol.isUsb(pcHost) -> "PC over USB cable"
             else -> "PC at $pcHost:$pcPort"
@@ -1042,7 +1047,7 @@ class Scene(
         label(home, placeText, 0f, 0.125f, 0.037f, 550, 32f, alpha = 0.9f).z = 0.005f
         val activeWin: Window3D? = macWindow?.takeIf { !it.closed } ?: pcWindow?.takeIf { !it.closed }
         if (activeWin == null) {
-            val sub = if (macCode.isEmpty() && pcHost.isEmpty()) "Enter an 8-digit Mac code, usb, or IP on the start screen" else "Not open"
+            val sub = if (macCode.isEmpty() && pcHost.isEmpty()) "Enter code@IP, 8-digit Mac code, usb, or IP on the start screen" else "Not open"
             label(home, sub, 0f, 0.02f, 0.033f, 500, 38f, alpha = 0.85f).z = 0.005f
             home.add(Element(0f, -0.095f, 0.56f, 0.11f, Shaders.SOLID).apply {
                 radius = 0.055f; color = floatArrayOf(1f, 1f, 1f, 0.2f); hitPad = 0.015f
@@ -1074,9 +1079,9 @@ class Scene(
             }
         }
         val hint = when {
-            macCode.isNotEmpty() -> "Run Connect.command on your Mac and enable sharing in VYRA.app."
+            macCode.isNotEmpty() -> "Open VYRA.app on your Mac and click Start sharing over Wi-Fi."
             PcStreamProtocol.isUsb(pcHost) -> "Run start-pc-stream-usb.bat on your PC and keep USB connected."
-            else -> "Enter an 8-digit Mac code or PC IP / usb on the start screen."
+            else -> "Enter code@IP from VYRA.app on Mac, or PC IP / usb on the start screen."
         }
         label(home, hint, 0f, -0.23f, 0.030f, 500, 42f, alpha = 0.75f).z = 0.005f
         val y = -0.36f
@@ -1102,7 +1107,7 @@ class Scene(
             arrange(); setHome(false); return
         }
         val existing = windows.toList()
-        val win = MacWindow(macCode, host::onGl)
+        val win = MacWindow(context, macCode, macHost, macPort, host::onGl)
         win.onChanged = {
             if (!win.closed && macWindow === win) {
                 buildWindow(win)
@@ -2716,7 +2721,7 @@ class Scene(
         for (p in panels()) for (e in p.elements) {
             val target = if (e === over && (e.onClick != null || e.grab || e.slider)) 1f else 0f
             e.hover += (target - e.hover) * ease
-            e.press += ((if (isDown && pressed?.element === e) 1f else 0f) - e.press) * ease
+            e.press += ((if (isDown && pressed?.element === e && e.window == null) 1f else 0f) - e.press) * ease
         }
         val tip = over?.tooltip
         if (tip != null && hit?.panel != null && !isDown) {
@@ -3110,7 +3115,7 @@ class Scene(
         val useExternal = win != null && win.externalTexture
         val program = if (useExternal) quadExternal else quad
         program.use()
-        val scale = e.drawScale * (1f - e.press * 0.05f)
+        val scale = if (win != null) e.drawScale else e.drawScale * (1f - e.press * 0.05f)
         place(panel.matrix, e.x, e.y, e.z + e.lift * e.hover * 0.6f, scale)
         glUniformMatrix4fv(program["uModel"], 1, false, model, 0)
         glUniform1i(program["uMode"], e.mode)

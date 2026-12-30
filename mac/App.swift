@@ -9,14 +9,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let displays = NSPopUpButton()
     private let status = NSTextField(labelWithString: "")
     private let code = NSTextField(labelWithString: "")
+    private let address = NSTextField(labelWithString: "")
+    private let copyButton = NSButton()
     private let message = NSTextField(wrappingLabelWithString: "")
     private let control = NSSwitch()
     private let buttonPlate = NSView()
     private let share = NSButton()
     private var screens = [NSScreen]()
     private var session: UUID?
+    private var currentPairing: String?
     private var server: Server?
     private var capture: Capture?
+    private var permissionTimer: Timer?
+    private var awaitingControlPermission = false
     private let accent = NSColor(srgbRed: 0.75, green: 0.80, blue: 1, alpha: 1)
 
     static func main() {
@@ -45,7 +50,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         layout()
         refreshDisplays()
-        stop("Connect your phone over USB, then start sharing.")
+        stop("Click Start sharing to connect wirelessly over Wi-Fi.")
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         window.center()
@@ -126,13 +131,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         place(control, 388, 277, 46, 30)
 
         glass(26, 129, 428, 119)
-        let title = label("Pairing code", 14)
+        let title = label("Wireless pairing", 14)
         title.alignment = .center
-        place(title, 28, 206, 424, 22)
+        place(title, 28, 214, 424, 20)
         code.alignment = .center
-        code.font = NSFont.monospacedDigitSystemFont(ofSize: 38, weight: .semibold)
+        code.font = NSFont.monospacedDigitSystemFont(ofSize: 34, weight: .semibold)
         code.setAccessibilityLabel("Pairing code")
-        place(code, 28, 151, 424, 49)
+        place(code, 28, 168, 424, 42)
+        address.alignment = .center
+        address.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+        address.textColor = NSColor(white: 1, alpha: 0.78)
+        place(address, 28, 138, 354, 20)
+        copyButton.title = "Copy"
+        copyButton.bezelStyle = .rounded
+        copyButton.controlSize = .small
+        copyButton.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        copyButton.target = self
+        copyButton.action = #selector(copyPairing)
+        place(copyButton, 378, 136, 62, 24)
 
         buttonPlate.wantsLayer = true
         buttonPlate.layer?.cornerRadius = 18
@@ -225,12 +241,28 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 server.start(onReady: { [weak self] in
                     DispatchQueue.main.async { [weak self] in
                         guard let self, session == id else { return }
+                        currentPairing = pairing
+                        let ip = Self.localIPv4Address()
                         status.stringValue = "Sharing"
                         status.textColor = accent
                         code.stringValue = pairing
                         code.textColor = accent
+                        if let ip {
+                            address.stringValue = "Wi-Fi: \(pairing)@\(ip)"
+                            message.stringValue = "Enter \(pairing)@\(ip) (or \(pairing)) on your phone."
+                        } else {
+                            address.stringValue = "No Wi-Fi IP detected (USB still works)"
+                            message.stringValue = "Connect Mac & phone to the same Wi-Fi, then enter \(pairing)."
+                        }
+                        copyButton.isHidden = false
                         control.isEnabled = true
-                        message.stringValue = "Enter this code on your phone. Keep it private."
+                        if control.state == .on {
+                            if Self.hasControlPermission() {
+                                server.setInputEnabled(true)
+                            } else {
+                                control.state = .off
+                            }
+                        }
                     }
                 }, onError: { [weak self] error in
                     DispatchQueue.main.async {
@@ -243,34 +275,118 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func toggleControl() {
-        if control.state == .on {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            guard AXIsProcessTrustedWithOptions(options) else {
-                control.state = .off
-                message.stringValue = "Allow VYRA in Accessibility settings, then enable control again."
-                return
+    private static func hasControlPermission() -> Bool {
+        AXIsProcessTrusted() && CGPreflightPostEventAccess()
+    }
+
+    private func startPermissionWatch() {
+        permissionTimer?.invalidate()
+        awaitingControlPermission = true
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] timer in
+            DispatchQueue.main.async {
+                guard let self else { timer.invalidate(); return }
+                if !self.awaitingControlPermission {
+                    timer.invalidate()
+                    self.permissionTimer = nil
+                    return
+                }
+                if Self.hasControlPermission() {
+                    self.awaitingControlPermission = false
+                    timer.invalidate()
+                    self.permissionTimer = nil
+                    self.control.state = .on
+                    self.server?.setInputEnabled(true)
+                    self.message.stringValue = self.server != nil
+                        ? "Your phone can control the mouse and send navigation keys."
+                        : "Remote control enabled. Start sharing to connect your phone."
+                }
             }
         }
-        server?.setInputEnabled(control.state == .on)
-        message.stringValue = control.state == .on
-            ? "Your phone can control the mouse and send navigation keys."
-            : "Remote control is off. Your phone can still view the display."
+    }
+
+    @objc private func toggleControl() {
+        if control.state == .on {
+            if !Self.hasControlPermission() {
+                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                let axOk = AXIsProcessTrustedWithOptions(options)
+                let postOk = CGPreflightPostEventAccess() || CGRequestPostEventAccess()
+                if !(axOk && postOk) {
+                    control.state = .off
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    startPermissionWatch()
+                    message.stringValue = "Enable VYRA in Accessibility (if already ON, toggle OFF then ON)."
+                    return
+                }
+            }
+            awaitingControlPermission = false
+            permissionTimer?.invalidate()
+            permissionTimer = nil
+            server?.setInputEnabled(true)
+            message.stringValue = server != nil
+                ? "Your phone can control the mouse and send navigation keys."
+                : "Remote control enabled. Start sharing to connect your phone."
+        } else {
+            awaitingControlPermission = false
+            permissionTimer?.invalidate()
+            permissionTimer = nil
+            server?.setInputEnabled(false)
+            message.stringValue = "Remote control is off. Your phone can still view the display."
+        }
+    }
+
+    @objc private func copyPairing() {
+        guard let pairing = currentPairing else { return }
+        let value = Self.localIPv4Address().map { "\(pairing)@\($0)" } ?? pairing
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        message.stringValue = "Copied \(value) to clipboard."
+    }
+
+    private static func localIPv4Address() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var fallback: String?
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let interface = current.pointee
+            let flags = Int32(interface.ifa_flags)
+            let up = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0 && (flags & IFF_LOOPBACK) == 0
+            if up, let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
+                               nil, 0, NI_NUMERICHOST) == 0 {
+                    let ip = String(cString: host)
+                    if !ip.hasPrefix("169.254.") {
+                        let name = String(cString: interface.ifa_name)
+                        if name == "en0" { return ip }
+                        if fallback == nil { fallback = ip }
+                    }
+                }
+            }
+            ptr = interface.ifa_next
+        }
+        return fallback
     }
 
     private func stop(_ reason: String) {
         session = nil
+        currentPairing = nil
         server?.stop()
         capture?.stop()
         server = nil
         capture = nil
         displays.isEnabled = true
-        control.state = .off
-        control.isEnabled = false
+        control.isEnabled = true
+        if !Self.hasControlPermission() { control.state = .off }
         status.stringValue = "Idle"
         status.textColor = .white
         code.stringValue = "••••••••"
         code.textColor = NSColor(white: 1, alpha: 0.52)
+        address.stringValue = Self.localIPv4Address().map { "Wi-Fi IP: \($0)" } ?? "Connect to Wi-Fi to share wirelessly"
+        copyButton.isHidden = true
         share.title = "Start sharing"
         let purple = NSColor(srgbRed: 0.33, green: 0.31, blue: 0.81, alpha: 1)
         buttonPlate.layer?.backgroundColor = purple.cgColor
