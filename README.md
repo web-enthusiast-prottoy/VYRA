@@ -1,32 +1,82 @@
 # VYRA
 
-A spatial Android VR workspace built on **OpenGL ES 3.0**, **CameraX + MediaPipe GPU hand tracking**, **Shizuku multi-window Android apps**, **360° environments**, and **Mac / Windows PC screen streaming**.
+**VYRA** turns your Android phone into a floating 3D workspace. Open YouTube, watch movies from your phone, run your Android apps in side-by-side windows, and view your Mac or PC screen in virtual space — using just your hands or your phone screen.
 
-Based on [Loomis-vr](https://github.com/redlife098/Loomis-vr) (GPL-3.0) with VYRA's native macOS companion ([mac/](mac/)), dynamic camera FOV calibration, orientation/mirror overrides, and a built-in interactive 4-step hand-tracking tutorial.
+---
 
-## Tracking in v0.10
+## Download APK
 
-- **Try without a headset** follows phone rotation in portrait and both landscape directions. **Start VR** keeps the split view in landscape. Leave camera flip and mirror off unless the camera needs correction.
-- **Aim and pinch** by moving your hand in phone mode or looking at a target in headset mode. Enable **Aim with hand in headset** to use your hand in both. Pinch and hold a window’s lower bar to move it. Release to place the window. **Gather** explicitly brings all windows back.
-- **Use ARCore when available** defaults on for new installations. The tutorial uses CameraX. Once it ends, compatible devices can install or update Google Play Services for AR. During a session, ARCore anchors keep placed windows attached to tracked surfaces or free space. Saved scans describe room geometry. Open windows and their physical anchors are session-only.
-- **Visual estimate** uses OpenCV to track image features when ARCore is unavailable or disabled. It assumes a dominant surface about 2 m away and bounds translation to ±1 m per axis. **Rotation only** means translation is unavailable. Use textured surfaces in good light. The optional wide lens applies to CameraX.
-- **Tracking diagnostics** shows mode, render FPS, successful hand detections versus inference attempts per second, last inference time and the normalized pinch gap. The gap is relative to palm size. Inference time excludes display and camera latency.
-- The detector fuses normalized image and 3D distances, learns contact during the tutorial, and cancels held input after 240 ms of tracking loss. It retries on CPU if GPU inference fails or stays too slow. See [tracking checks](docs/TRACKING.md) for test results and limits.
-- **Interactive 4-Step First-Launch Tutorial:** Automatically opens in **Real world** camera mode on first launch:
-  1. **Show your hand** — detects your hand and lights up the fingertip dots.
-  2. **Point & aim** — aim at the left and right glowing rings using the selected pointing mode.
-  3. **Pinch to click** — tap thumb & index together on the glowing button.
-  4. **Pinch & slide** — hold pinch and drag the knob past 65%.
-  Includes **Flip 180°**, **Mirror**, and **Skip** controls on every step, and can be replayed anytime from the start screen or VR Settings.
-- **Loomis-style Spatial UI:** Centered glass toolbar (Apps, Mac/PC, Environments, Settings, Exit), frosted glass panels with mipmap blur, 4-5-4 honeycomb app grid with two-layer parallax hover lift and tappable page dots, up to **3 simultaneous floating 3D app windows** with grab/depth bar (0.6–12 m), corner resize arc, cinema mode, palm-facing wrist menu, and optional ARCore room scanning/memory.
-- **Environments:** Procedural GPU **Lake**, **Moon**, and **Dunes** shaders + 5 bundled 4K CC0 photo panoramas (**Forest**, **Meadow**, **Rocks**, **Winter night**, **Open sky**) + **Real world** passthrough with live **Environment Blend** bar.
-- **Mac & Windows PC Streaming:**
-  - Enter your **8-digit code** from [Connect.command](Connect.command) / `mac/VYRA.app` for interactive macOS control (click, drag, scroll).
-  - Enter `usb` or a PC **IP address** (e.g. `192.168.1.20`) for Loomis-compatible H.264 TCP streaming on port `47777` (view-only).
+- **Latest APK (Direct Download):** [Download latest VYRA APK](https://github.com/web-enthusiast-prottoy/VYRA/releases/latest)
+- **All Releases:** [GitHub Releases](https://github.com/web-enthusiast-prottoy/VYRA/releases)
 
-## Build from source
+> **Requirements:** Android 9 or newer (`Android 11+` is recommended to open other installed phone apps). Built-in **YouTube**, **Local Cinema**, **360° Worlds**, and **Mac/PC Streaming** work on every supported phone right away.
 
-Requires JDK 17 and Android SDK platform 36 (`compileSdk 36`, `minSdk 28`, `targetSdk 34`).
+### Automatic Updates
+VYRA checks GitHub Releases automatically so you don't have to keep downloading updates manually:
+1. Open VYRA and tap **Video & Updates** on the start screen.
+2. Tap **Check for updates** anytime to download and install the latest version right over your current app.
+
+---
+
+## How to Use VYRA
+
+### 1. Choose How You Want to View
+On the start screen, choose one of two modes:
+- **Enter VR Headset** — Split-screen 3D mode for any phone VR headset or cardboard viewer.
+- **Use Without Headset** — Full-screen spatial view right on your phone screen (works in portrait or landscape).
+
+### 2. Quick Hand Setup (First Time)
+Keep the rear camera uncovered in a lit room. On your first launch, VYRA walks you through a short 4-step setup:
+1. **Show your hand** — Hold your hand in front of the rear camera until the fingertip pointer appears.
+2. **Aim** — Point at the glowing targets.
+3. **Pinch to click** — Tap your thumb and index finger together like a quick pinch.
+4. **Pinch & drag** — Hold a pinch and slide across the bar.
+
+VYRA automatically tunes pinch sensitivity to match your hand. You can re-run **Recalibrate hand & pinch** anytime under **Hand Tracking & Camera**.
+
+### 3. Hand Gestures & Window Controls
+- **Click / Tap:** Quick pinch (touch thumb and index finger together, then release).
+- **Hold / Drag:** Pinch and keep your fingers closed.
+- **Move a Window:** Pinch and hold the **bar under any window**, place it closer or farther in your room, and release.
+- **Resize a Window:** Drag any **corner handle** to scale the window cleanly while keeping app text and layout crisp.
+- **Window Tools (Tilt / Close / Recenter):** Look at or hover over a window to open its action button and adjust tilt or layout.
+- **Open More Apps Without Closing Existing Ones:** Show your **open palm** to bring up the app launcher. Open apps stay visible in the background, and new windows slide into open space next to them.
+- **Floating Keyboard:** Appears automatically when typing and can be moved or resized anytime.
+
+---
+
+## Features
+
+### Built-in YouTube & Local Cinema
+- Open **YouTube VR** directly inside your space — no extra permissions needed.
+- Open **Local Cinema** to pick and watch videos stored on your phone.
+
+### Phone Apps in Floating Windows (Android 11+)
+Want to open WhatsApp, Chrome, Discord, or other installed phone apps inside VYRA?
+- Expand **App Windows** on the start screen and tap **Pair Wireless debugging** (step-by-step on-screen pairing over Wi-Fi), or connect via optional **Shizuku**.
+
+### Live 360° Worlds & Spatial Sound
+- Switch seamlessly between **Real world** (camera passthrough) and immersive 360° environments (*Lake*, *Moon*, *Dunes*, and 4K panoramic worlds).
+- Includes ambient world sound with a quick **Mute / Sound On** toggle.
+
+### Mac & Windows PC Screen Streaming
+1. Expand **Mac / PC Screen** on the start screen.
+2. **For Mac (Interactive control — click, drag, scroll):** Run the Mac companion app ([mac/](mac/) or [Connect.command](Connect.command)) and enter the **8-digit code** shown on your Mac.
+3. **For PC Screen Streaming:** Enter `usb` (over USB on port `47777`) or your computer's local Wi-Fi IP address (for example `192.168.1.20`).
+
+---
+
+## Helpful Tips
+
+- **Low Light:** If the room is dark, VYRA shows a quick popup to turn on your phone's **Flashlight** (also available in **Settings → Flashlight**).
+- **Steady Windows While Holding Phone:** Keep **Sticky world stabilization** turned **On** under **Hand Tracking & Camera** so windows stay anchored without shaking.
+- **Camera Orientation Looks Wrong?** Enable **Flip camera 180°** or **Mirror camera left/right** under **Hand Tracking & Camera** if your left/right hand appears reversed.
+
+---
+
+## Build from Source
+
+Requires **JDK 17** and **Android SDK Platform 36** (`minSdk 28`, `targetSdk 34`).
 
 ```sh
 export ANDROID_HOME="$HOME/Library/Android/sdk"
@@ -34,13 +84,15 @@ export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-Output APK: `app/build/outputs/apk/debug/app-debug.apk`
+Built APK path: `app/build/outputs/apk/debug/app-debug.apk`
 
 For the macOS companion app:
 
 ```sh
 ./mac/build.sh
 ```
+
+---
 
 ## License
 
