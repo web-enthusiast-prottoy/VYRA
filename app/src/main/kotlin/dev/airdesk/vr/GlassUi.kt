@@ -22,7 +22,7 @@ import android.view.Gravity
 /** Borderless SF-style vector icons and visionOS Liquid Glass drawables for StartActivity. */
 internal object GlassUi {
 
-    enum class Icon { VR, PHONE, APPS, HAND, LAYERS, MONITOR, UPDATE, CHEVRON }
+    enum class Icon { VR, PHONE, APPS, HAND, LAYERS, MONITOR, UPDATE, CHEVRON, MIC }
 
     fun backdropDrawable(): Drawable = object : Drawable() {
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
@@ -224,6 +224,17 @@ internal object GlassUi {
                     path.cubicTo(10.3f, 15.8f, 9.5f, 17.5f, 7.6f, 17.5f)
                     path.cubicTo(4.8f, 17.5f, 3f, 16.5f, 3f, 14.5f)
                     path.close()
+                }
+                Icon.MIC -> {
+                    path.addRoundRect(RectF(9f, 2f, 15f, 14f), 3f, 3f, Path.Direction.CW)
+                    path.moveTo(5.5f, 10f)
+                    path.lineTo(5.5f, 11.5f)
+                    path.arcTo(RectF(5.5f, 5f, 18.5f, 18f), 180f, -180f, false)
+                    path.lineTo(18.5f, 10f)
+                    path.moveTo(12f, 18f)
+                    path.lineTo(12f, 22f)
+                    path.moveTo(9f, 22f)
+                    path.lineTo(15f, 22f)
                 }
                 Icon.PHONE -> {
                     path.addRoundRect(RectF(6.5f, 2.5f, 17.5f, 21.5f), 2.5f, 2.5f, Path.Direction.CW)

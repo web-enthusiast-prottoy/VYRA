@@ -8,6 +8,12 @@ import android.opengl.Matrix
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import dev.airdesk.vr.VoiceActions.Outcome
+import dev.airdesk.vr.VoiceActions.Result
+import dev.airdesk.vr.VoiceActions.Tone
+import dev.airdesk.vr.VoiceCommands.WindowAction
+import dev.airdesk.vr.VoiceCommands.Workspace
+import dev.airdesk.vr.VoiceCommands.World
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,7 +39,9 @@ class Scene(
     interface Host {
         fun openWindow(window: AppWindow)
         fun closeWindow(window: AppWindow)
-        fun openYouTube(): WebWindow
+        fun openWeb(url: String, title: String): WebWindow
+        fun startVoice(continuous: Boolean)
+        fun stopVoice()
         fun openMovieWindow(uri: Uri, title: String): MovieWindow
         fun openCinemaPicker()
         fun canConnectShell(): Boolean
@@ -81,6 +89,10 @@ class Scene(
     private var statusAt = 0L
     private val timeFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
     private val status = Panel(dist = 2f)
+    private val voicePanel = Panel(dist = 2f)
+    private var voiceEnabled = false
+    private var voiceContinuous = false
+    private var voiceState: String? = null
     private val toast = Panel(pitch = -23f, dist = 1.5f)
     private val darkPrompt = Panel(pitch = -9f, dist = 1.55f)
     private val scan = Panel(pitch = -11f, dist = 1.6f)
@@ -130,7 +142,25 @@ class Scene(
     private val waiting = mutableSetOf<AppWindow>()
     private var pcWindow: PcWindow? = null
     private var macWindow: MacWindow? = null
-    private var webWindow: WebWindow? = null
+    private var voiceTarget: Window3D? = null
+    private var voiceInterrupted = false
+    private var voiceMarker: Window3D? = null
+    private var markerUntil = 0L
+    private val markerRing = Element(0f, 0f, .081f, .081f, Shaders.RING).apply { z = .012f }
+    private val markerDot = Element(0f, 0f, .029f, .029f, Shaders.SOLID).apply { radius = .0145f; z = .014f }
+    private var voiceCardUntil = 0L
+    private var voiceTranscript = ""
+    private var voiceReplyText = ""
+    private var voiceOutcomeTone = Tone.NORMAL
+    private var voicePendingClarify: VoiceCommands.Command? = null
+    private var voiceClarifyTargets: List<Window3D> = emptyList()
+    private var voiceClarifyApps: List<AppEntry> = emptyList()
+    private var voiceClarifyUntil = 0L
+    private var voiceDictationDraft: String? = null
+    private var voiceDictationTarget: Window3D? = null
+    private var numbersVisible = false
+    private var lastLayout = emptyList<VoicePlacement>()
+    private var undoUntil = 0L
     private var movieWindow: MovieWindow? = null
     private var appQuery = ""
     private var onlyFavorites = false
@@ -523,6 +553,862 @@ class Scene(
         buildHome()
     }
 
+    // Snapshot the pointer before recognition runs, since the viewer can turn away while speaking.
+    fun captureVoiceTarget() {
+        voiceInterrupted = false
+        voiceTarget = currentVoiceTarget()
+        voiceMarker = null
+    }
+
+    private fun currentVoiceTarget(): Window3D? {
+        windows.firstOrNull { it.panel === hit?.panel }?.let { return it }
+        if (!homeVisible && cinema == null) {
+            val forward = floatArrayOf(-headNow[8], -headNow[9], -headNow[10])
+            val local = FloatArray(3)
+            var nearest: Window3D? = null
+            var distance = Float.POSITIVE_INFINITY
+            for (win in windows) {
+                if (!win.panel.visible || !win.panel.intersect(eye, forward, local)) continue
+                if (abs(local[0]) > win.width / 2 || abs(local[1]) > win.height / 2 || local[2] >= distance) continue
+                nearest = win
+                distance = local[2]
+            }
+            if (nearest != null) return nearest
+        }
+        return cinema ?: focused
+    }
+
+    /** Captures only an existing window's reversible geometry, never its content. */
+    private class VoicePlacement(val window: Window3D) {
+        val position = window.panel.targetPos.copyOf()
+        val yaw = window.panel.targetYaw
+        val pitch = window.panel.targetPitch
+        val scale = window.panel.targetScale
+        val pitchTrim = window.panel.pitchTrim
+        val rollTrim = window.panel.rollTrim
+        val distance = window.distance
+        val size = window.size
+        val moved = window.movedByUser
+    }
+
+    private fun saveVoiceLayout(affected: List<Window3D>) {
+        lastLayout = if (cinema == null && !room.active) affected.map(::VoicePlacement) else emptyList()
+        undoUntil = SystemClock.uptimeMillis() + 30_000L
+    }
+
+    private fun undoVoiceLayout(bangla: Boolean = false): Result {
+        val saved = lastLayout
+        lastLayout = emptyList()
+        if (saved.isEmpty() || room.active || cinema != null || SystemClock.uptimeMillis() > undoUntil ||
+            saved.any { it.window.closed || it.window !in windows }) {
+            return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "No recent layout to restore", "ফিরিয়ে নেওয়ার মতো পরিবর্তন নেই"))
+        }
+        for (old in saved) {
+            val win = old.window
+            old.position.copyInto(win.panel.targetPos)
+            win.panel.targetYaw = old.yaw
+            win.panel.targetPitch = old.pitch
+            win.panel.targetScale = old.scale
+            win.panel.pitchTrim = old.pitchTrim
+            win.panel.rollTrim = old.rollTrim
+            win.distance = old.distance
+            win.size = old.size
+            win.movedByUser = old.moved
+            buildWindow(win)
+        }
+        setHome(false)
+        markVoiceWindow(saved.first().window)
+        return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Layout restored", "আগের লেআউট ফিরিয়ে এনেছি"))
+    }
+
+    private fun markVoiceWindow(win: Window3D) {
+        voiceMarker = win.takeIf { prefs.voiceCursor }
+        markerUntil = SystemClock.uptimeMillis() + 1500L
+    }
+
+    fun clearVoiceTarget() {
+        voiceInterrupted = false
+        voiceTarget = null
+    }
+
+    private fun clearClarification() {
+        voicePendingClarify = null
+        voiceClarifyTargets = emptyList()
+        voiceClarifyApps = emptyList()
+        voiceClarifyUntil = 0L
+    }
+
+    fun executeVoice(text: String): String = executeVoiceResult(text).message
+
+    internal fun executeVoiceResult(text: String): Result {
+        val target = voiceTarget ?: currentVoiceTarget()
+        val interrupted = voiceInterrupted
+        clearVoiceTarget()
+        val bangla = VoiceCommands.isBangla(text)
+        if (VoiceCommands.isStopListening(text)) {
+            clearClarification()
+            voiceDictationDraft = null
+            host.stopVoice()
+            return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Stopped", "থামলাম"))
+        }
+        if (tutorial.active || scanning || locating) {
+            return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Finish setup first", "আগে সেটআপ শেষ করো"))
+        }
+        if (isDown) return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Release the window first", "আগে উইন্ডোটা ছাড়ো"))
+        if (interrupted) return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Command interrupted", "কমান্ড বাতিল হয়েছে"))
+
+        resolveClarification(text, bangla)?.let { return it }
+
+        val steps = VoiceCommands.parseSteps(text)
+        if (steps.isEmpty()) {
+            return Result(Outcome.FAILED, VoiceFeedback.say(bangla, "Try another command", "আরেকটি কমান্ড চেষ্টা করো"))
+        }
+        if (steps.size == 1) return executeSingle(steps.single(), target, bangla, null)
+        return executeSteps(steps, target, bangla)
+    }
+
+    private fun resolveClarification(text: String, bangla: Boolean): Result? {
+        val pending = voicePendingClarify ?: return null
+        if (SystemClock.uptimeMillis() > voiceClarifyUntil) {
+            clearClarification()
+            return null
+        }
+        val norm = VoiceCommands.appName(text)
+        val pickedIndex = (VoiceCommands.parse(text) as? VoiceCommands.PickNumber)?.number
+        if (voiceClarifyTargets.isNotEmpty()) {
+            val chosen = if (pickedIndex != null) voiceClarifyTargets.getOrNull(pickedIndex - 1)
+            else voiceClarifyTargets.firstOrNull { VoiceCommands.appName(it.title) == norm }
+            if (chosen != null) {
+                clearClarification()
+                return executeSingle(pending, chosen, bangla, chosen)
+            }
+        }
+        if (voiceClarifyApps.isNotEmpty()) {
+            val chosen = if (pickedIndex != null) voiceClarifyApps.getOrNull(pickedIndex - 1)
+            else voiceClarifyApps.firstOrNull { VoiceCommands.appName(it.label) == norm }
+            if (chosen != null) {
+                clearClarification()
+                open(chosen)
+                return if (windows.any { it is AppWindow && it.app === chosen }) {
+                    Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening ${chosen.label}", "${chosen.label} খুলেছি"))
+                } else {
+                    Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "App host unavailable", "অ্যাপ হোস্ট চালু নেই"))
+                }
+            }
+        }
+        clearClarification()
+        return null
+    }
+
+    private fun executeSteps(steps: List<VoiceCommands.Command>, initialTarget: Window3D?, bangla: Boolean): Result {
+        if (steps.any { it == Workspace.STOP }) {
+            clearClarification()
+            host.stopVoice()
+            return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Stopped", "থামলাম"))
+        }
+        val preWindows = windows.toList()
+        var currentTarget = initialTarget
+        var lastResult = Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Done", "হয়ে গেছে"))
+        val undoSnapshots = LinkedHashMap<Window3D, VoicePlacement>()
+        for (step in steps) {
+            if (step is VoiceCommands.Window || step is VoiceCommands.PlaceBeside || step is VoiceCommands.Tilt) {
+                windows.forEach { if (it !in undoSnapshots) undoSnapshots[it] = VoicePlacement(it) }
+            }
+            val beforeOpen = windows.toSet()
+            lastResult = executeSingle(step, currentTarget, bangla, null, preserveUndo = true)
+            if (!lastResult.ok) {
+                if (undoSnapshots.isNotEmpty()) {
+                    lastLayout = undoSnapshots.values.toList()
+                    undoUntil = SystemClock.uptimeMillis() + 30_000L
+                }
+                return lastResult
+            }
+            val opened = windows.firstOrNull { it !in beforeOpen }
+            if (opened != null) currentTarget = opened
+        }
+        if (undoSnapshots.isNotEmpty() && cinema == null && !room.active) {
+            lastLayout = preWindows.mapNotNull { undoSnapshots[it] }
+            undoUntil = SystemClock.uptimeMillis() + 30_000L
+        }
+        return lastResult
+    }
+
+    private fun executeSingle(
+        command: VoiceCommands.Command,
+        target: Window3D?,
+        bangla: Boolean,
+        explicitTarget: Window3D? = null,
+        preserveUndo: Boolean = false,
+    ): Result = when (command) {
+        is Workspace -> voiceWorkspace(command, target, bangla)
+        is World -> voiceWorld(command, bangla)
+        is VoiceCommands.WorldAudioMute -> voiceWorldMute(command.muted, bangla)
+        is VoiceCommands.WorldBlend -> voiceWorldBlend(command, bangla)
+        is VoiceCommands.ImmersionStep -> voiceImmersionStep(command.delta, bangla)
+        is VoiceCommands.Flashlight -> {
+            host.setFlashlight(command.enabled)
+            Result(
+                Outcome.COMPLETED,
+                if (command.enabled) VoiceFeedback.say(bangla, "Flashlight on", "টর্চ চালু করেছি")
+                else VoiceFeedback.say(bangla, "Flashlight off", "টর্চ বন্ধ করেছি"),
+            )
+        }
+        is VoiceCommands.Volume -> {
+            val pct = host.volume(command.delta)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Volume $pct", "ভলিউম $pct"))
+        }
+        is VoiceCommands.NavigateTab -> voiceTab(command.tab, bangla)
+        is VoiceCommands.SettingToggle -> voiceSetting(command, bangla)
+        is VoiceCommands.Open -> voiceOpen(command.name, bangla)
+        is VoiceCommands.AppSearch -> {
+            showAllApps()
+            appQuery = command.query.take(24)
+            page = 0
+            buildHome()
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Searching apps for ${command.query}", "${command.query} খুঁজছি"))
+        }
+        is VoiceCommands.Search -> {
+            val query = Uri.encode(command.query)
+            if (command.youtube) {
+                openWeb("YouTube", "${WebWindow.YOUTUBE_URL}/results?search_query=$query", navigate = true)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Searching YouTube", "ইউটিউবে খুঁজছি"))
+            } else {
+                openWeb("Browser", "https://www.google.com/search?q=$query", navigate = true)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Searching the web", "ওয়েবে খুঁজছি"))
+            }
+        }
+        is VoiceCommands.WebCommand -> voiceWeb(command, target, bangla)
+        is VoiceCommands.Window -> voiceWindow(command, explicitTarget ?: target, bangla, preserveUndo)
+        is VoiceCommands.PlaceBeside -> voicePlaceBeside(command, explicitTarget ?: target, bangla, preserveUndo)
+        is VoiceCommands.Tilt -> voiceTilt(command, explicitTarget ?: target, bangla, preserveUndo)
+        is VoiceCommands.Anchor -> voiceAnchor(command, explicitTarget ?: target, bangla)
+        is VoiceCommands.WorkspaceLayout -> voiceWorkspaceLayout(command.preset, target, bangla)
+        is VoiceCommands.Playback, is VoiceCommands.Seek, is VoiceCommands.SeekTo,
+        is VoiceCommands.Speed, is VoiceCommands.VideoFormat -> voicePlayback(command, target, bangla)
+        is VoiceCommands.NumberMarkers -> voiceSetNumbers(command.show, target, bangla)
+        is VoiceCommands.PickNumber -> voicePickNumber(command.number, target, bangla)
+        is VoiceCommands.Dictate -> voiceDictate(command.text, target, bangla)
+        is VoiceCommands.DictateEdit -> voiceDictateEdit(command.action, bangla)
+    }
+
+    private fun voiceWorkspace(command: Workspace, target: Window3D?, bangla: Boolean): Result = when (command) {
+        Workspace.STOP -> Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Stopped", "থামলাম"))
+        Workspace.APPS, Workspace.FAVORITES -> {
+            showAllApps()
+            if (command == Workspace.FAVORITES) {
+                onlyFavorites = true
+                buildHome()
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Favorites", "পছন্দের অ্যাপ"))
+            } else Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Apps", "সব অ্যাপ"))
+        }
+        Workspace.UNDO -> undoVoiceLayout(bangla)
+        Workspace.ARRANGE -> if (windows.isEmpty()) {
+            Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "No open windows", "কোনো উইন্ডো খোলা নেই"))
+        } else {
+            saveVoiceLayout(windows)
+            gather()
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Windows arranged", "উইন্ডোগুলো সাজিয়েছি"))
+        }
+        Workspace.CLOSE_ALL -> when {
+            windows.isEmpty() -> Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "No open windows", "কোনো উইন্ডো খোলা নেই"))
+            keyboardVisible && !appSearchActive -> Result(Outcome.NEEDS_CONFIRMATION, VoiceFeedback.say(bangla, "Finish editing first", "আগে টাইপ করা শেষ করো"))
+            else -> {
+                setNumbersVisible(false)
+                closeAll()
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Windows closed", "সব উইন্ডো বন্ধ করেছি"))
+            }
+        }
+        Workspace.BACK -> when {
+            keyboardVisible -> {
+                hideKeyboard()
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Keyboard hidden", "কীবোর্ড লুকিয়েছি"))
+            }
+            target is WebWindow && target.goBack() -> Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Back", "পিছনে গেলাম"))
+            target is AppWindow && !target.closed && target.displayId >= 0 -> {
+                back(target)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Back", "পিছনে গেলাম"))
+            }
+            else -> {
+                setHome(true)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Home", "হোম"))
+            }
+        }
+        Workspace.EXIT_CINEMA -> {
+            exitCinema(true)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Cinema mode off", "সিনেমা মোড বন্ধ"))
+        }
+        Workspace.RECENTER -> {
+            host.recenter()
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "View recentered", "ভিউ রিসেন্টার হয়েছে"))
+        }
+    }
+
+    private fun worldKindFor(world: World): Int = when (world) {
+        World.LAKE -> 0
+        World.MOON -> 1
+        World.DUNES -> 2
+        World.FOREST -> Environment.PHOTO_BASE
+        World.MEADOW -> Environment.PHOTO_BASE + 1
+        World.ROCKS -> Environment.PHOTO_BASE + 2
+        World.WINTER_NIGHT -> Environment.PHOTO_BASE + 3
+        World.OPEN_SKY -> Environment.PHOTO_BASE + 4
+        World.REAL -> Environment.CAMERA
+    }
+
+    private fun voiceWorld(world: World, bangla: Boolean): Result {
+        changeWorld(worldKindFor(world), resetBlend = true)
+        return Result(Outcome.COMPLETED, VoiceFeedback.worldName(world, bangla))
+    }
+
+    private fun voiceWorldMute(muted: Boolean, bangla: Boolean): Result {
+        if (prefs.worldMuted != muted) toggleWorldMute()
+        return Result(
+            Outcome.COMPLETED,
+            if (muted) VoiceFeedback.say(bangla, "World sound muted", "পরিবেশের শব্দ বন্ধ")
+            else VoiceFeedback.say(bangla, "World sound unmuted", "পরিবেশের শব্দ চালু"),
+        )
+    }
+
+    private fun voiceWorldBlend(command: VoiceCommands.WorldBlend, bangla: Boolean): Result {
+        val kind = worldKindFor(command.world)
+        if (kind !in 0..2) {
+            return Result(
+                Outcome.UNAVAILABLE,
+                VoiceFeedback.say(bangla, "Only Lake, Moon, and Dunes can blend with your room", "শুধু লেক, চাঁদ আর মরুভূমি রুমের সাথে মেশানো যায়"),
+            )
+        }
+        val percent = (command.percent ?: 50).coerceIn(0, 100)
+        prefs.blendKind = kind
+        if (prefs.environment != Environment.CAMERA) changeWorld(Environment.CAMERA, resetBlend = false)
+        setImmersion(percent)
+        if (homeVisible && tab == Tab.ENVIRONMENTS) buildHome()
+        val label = VoiceFeedback.worldName(command.world, bangla)
+        return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "$label blend $percent%", "$label $percent% মিশিয়েছি"))
+    }
+
+    private fun voiceImmersionStep(delta: Int, bangla: Boolean): Result {
+        if (prefs.environment != Environment.CAMERA) changeWorld(Environment.CAMERA, resetBlend = false)
+        val next = (immersion + delta).coerceIn(0, 100)
+        setImmersion(next)
+        if (homeVisible && tab == Tab.ENVIRONMENTS) buildHome()
+        return Result(
+            Outcome.COMPLETED,
+            if (next == 0) VoiceFeedback.say(bangla, "Real world", "বাস্তব জগৎ")
+            else VoiceFeedback.say(bangla, "Immersion $next%", "ইমার্শন $next%"),
+        )
+    }
+
+    private fun voiceTab(nav: VoiceCommands.NavTab, bangla: Boolean): Result = when (nav) {
+        VoiceCommands.NavTab.APPS -> {
+            showAllApps()
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Apps", "অ্যাপস"))
+        }
+        VoiceCommands.NavTab.WORLDS -> {
+            show(Tab.ENVIRONMENTS)
+            setHome(true)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Worlds", "ওয়ার্ল্ডস"))
+        }
+        VoiceCommands.NavTab.SETTINGS -> {
+            show(Tab.SETTINGS)
+            setHome(true)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Settings", "সেটিংস"))
+        }
+        VoiceCommands.NavTab.PC -> {
+            show(Tab.PC)
+            setHome(true)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "YouTube & PC", "ইউটিউব ও পিসি"))
+        }
+        VoiceCommands.NavTab.MAC -> {
+            refreshPcConfig()
+            if (macCode.isNotEmpty()) {
+                openMac()
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening Mac", "ম্যাক খুলছি"))
+            } else {
+                show(Tab.PC)
+                setHome(true)
+                Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Set your Mac pairing code first", "আগে ম্যাক পেয়ারিং কোড সেট করো"))
+            }
+        }
+    }
+
+    private fun voiceSetting(command: VoiceCommands.SettingToggle, bangla: Boolean): Result {
+        when (command.setting) {
+            VoiceCommands.VrSetting.HANDS -> prefs.hands = command.enabled
+            VoiceCommands.VrSetting.DWELL -> prefs.dwell = command.enabled
+            VoiceCommands.VrSetting.STEREO -> prefs.stereo = command.enabled
+            VoiceCommands.VrSetting.STICKY_WORLD -> prefs.stickyWorld = command.enabled
+        }
+        host.settingsChanged()
+        if (homeVisible && tab == Tab.SETTINGS) buildHome()
+        val label = when (command.setting) {
+            VoiceCommands.VrSetting.HANDS -> VoiceFeedback.say(bangla, "Hand tracking", "হ্যান্ড ট্র্যাকিং")
+            VoiceCommands.VrSetting.DWELL -> VoiceFeedback.say(bangla, "Gaze select", "গেজ সিলেক্ট")
+            VoiceCommands.VrSetting.STEREO -> VoiceFeedback.say(bangla, "Headset mode", "হেডসেট মোড")
+            VoiceCommands.VrSetting.STICKY_WORLD -> VoiceFeedback.say(bangla, "Sticky world", "স্টিকি ওয়ার্ল্ড")
+        }
+        val state = if (command.enabled) VoiceFeedback.say(bangla, "on", "চালু") else VoiceFeedback.say(bangla, "off", "বন্ধ")
+        return Result(Outcome.COMPLETED, "$label $state")
+    }
+
+    private fun voiceOpen(name: String, bangla: Boolean): Result {
+        when (name) {
+            "youtube" -> {
+                openYouTube()
+                return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening YouTube", "ইউটিউব খুলেছি"))
+            }
+            "browser" -> {
+                openWeb("Browser", "https://www.google.com/")
+                return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening browser", "ব্রাউজার খুলেছি"))
+            }
+            "local cinema" -> {
+                host.openCinemaPicker()
+                return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Choose a video", "একটি ভিডিও বেছে নাও"))
+            }
+        }
+        val matches = apps.filter { VoiceCommands.appName(it.label) == name }
+        if (matches.size > 1) {
+            voicePendingClarify = VoiceCommands.Open(name)
+            voiceClarifyApps = matches
+            voiceClarifyTargets = emptyList()
+            voiceClarifyUntil = SystemClock.uptimeMillis() + 12_000L
+            return Result(Outcome.NEEDS_CLARIFICATION, VoiceFeedback.say(bangla, "Multiple apps match; choose one", "একাধিক অ্যাপ মিলেছে, একটি বেছে নাও"))
+        }
+        val app = matches.singleOrNull() ?: return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "App unavailable", "অ্যাপটি পাওয়া যায়নি"))
+        open(app)
+        return if (windows.any { it is AppWindow && it.app === app }) {
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening ${app.label}", "${app.label} খুলেছি"))
+        } else {
+            Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "App host unavailable", "অ্যাপ হোস্ট চালু নেই"))
+        }
+    }
+
+    private fun resolveNamedWindow(
+        targetName: String?,
+        fallback: Window3D?,
+        pendingCommand: VoiceCommands.Command,
+        bangla: Boolean,
+    ): Pair<Window3D?, Result?> {
+        if (targetName == null) {
+            if (fallback == null || fallback !in windows || fallback.closed) {
+                return null to Result(Outcome.NEEDS_CLARIFICATION, VoiceFeedback.say(bangla, "Which window?", "কোন উইন্ডোটা?"))
+            }
+            return fallback to null
+        }
+        val named = windows.filter {
+            VoiceCommands.appName(it.title) == targetName ||
+                (it is MovieWindow && targetName == "local cinema")
+        }
+        if (named.size > 1) {
+            voicePendingClarify = pendingCommand
+            voiceClarifyTargets = named
+            voiceClarifyApps = emptyList()
+            voiceClarifyUntil = SystemClock.uptimeMillis() + 12_000L
+            return null to Result(Outcome.NEEDS_CLARIFICATION, VoiceFeedback.say(bangla, "Which window?", "কোন উইন্ডোটা?"))
+        }
+        val win = named.singleOrNull()
+        if (win == null || win !in windows || win.closed) {
+            return null to Result(Outcome.NEEDS_CLARIFICATION, VoiceFeedback.say(bangla, "Which window?", "কোন উইন্ডোটা?"))
+        }
+        return win to null
+    }
+
+    private fun voiceWindow(
+        command: VoiceCommands.Window,
+        target: Window3D?,
+        bangla: Boolean,
+        preserveUndo: Boolean = false,
+    ): Result {
+        val (win, err) = resolveNamedWindow(command.target, target, command, bangla)
+        if (err != null || win == null) return err!!
+        if (command.action == WindowAction.CLOSE) {
+            if (keyboardVisible && !appSearchActive && focused === win) {
+                // The app may have unsaved text. Expose its regular close control for visual confirmation.
+                hideKeyboard()
+                val now = SystemClock.uptimeMillis()
+                win.controls.setExpanded(true, now)
+                win.controls.editingTilt = false
+                win.controlsUntil = now + CONTROLS_EXPANDED_MS
+                buildWindow(win)
+                win.panel.elements.firstOrNull { it.tooltip == "Close" }?.allowDwell = false
+                return Result(Outcome.NEEDS_CONFIRMATION, VoiceFeedback.say(bangla, "Tap Close to confirm", "বন্ধ করতে Close ট্যাপ করো"))
+            }
+            close(win)
+            return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Closed ${win.title}", "${win.title} বন্ধ করেছি"))
+        }
+        if (cinema != null && cinema !== win) exitCinema(true)
+        if (!preserveUndo) {
+            if (command.action == WindowAction.CINEMA) lastLayout = emptyList() else saveVoiceLayout(listOf(win))
+        }
+        markVoiceWindow(win)
+        if (keyboardVisible && win !== focused) hideKeyboard()
+        setHome(false)
+        focus(win)
+        return when (command.action) {
+            WindowAction.CINEMA -> {
+                if (cinema !== win) toggleCinema(win)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Cinema mode", "সিনেমা মোড"))
+            }
+            WindowAction.BIGGER, WindowAction.SMALLER, WindowAction.DOUBLE -> {
+                val delta = when (command.action) {
+                    WindowAction.BIGGER -> .2f
+                    WindowAction.SMALLER -> -.2f
+                    else -> win.size
+                }
+                resize(win, delta)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Window resized", "উইন্ডোর আকার বদলেছি"))
+            }
+            WindowAction.CLOSER, WindowAction.FARTHER -> {
+                push(win, if (command.action == WindowAction.CLOSER) 1f / 1.4f else 1.4f)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Window moved", "উইন্ডো সরিয়েছি"))
+            }
+            else -> {
+                val headYaw = deg(atan2(headNow[8], headNow[10]))
+                val headPitch = deg(asin((-headNow[9]).coerceIn(-1f, 1f))).coerceIn(-12f, 16f)
+                val yaw = when (command.action) {
+                    WindowAction.LEFT -> headYaw + 38f
+                    WindowAction.RIGHT -> headYaw - 38f
+                    else -> headYaw
+                }
+                val pitch = when (command.action) {
+                    WindowAction.UP -> headPitch + 24f
+                    WindowAction.DOWN -> headPitch - 24f
+                    else -> headPitch
+                }
+                place(win, angle(yaw), pitch, win.distance)
+                pin(win)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Window moved", "উইন্ডো সরিয়েছি"))
+            }
+        }
+    }
+
+    private fun voicePlaceBeside(
+        command: VoiceCommands.PlaceBeside,
+        target: Window3D?,
+        bangla: Boolean,
+        preserveUndo: Boolean,
+    ): Result {
+        val (ref, refErr) = resolveNamedWindow(command.reference, null, command, bangla)
+        if (refErr != null || ref == null) return refErr!!
+        val (win, winErr) = resolveNamedWindow(command.target, target, command, bangla)
+        if (winErr != null || win == null) return winErr!!
+        if (win === ref) return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Choose two different windows", "দুটি আলাদা উইন্ডো বেছে নাও"))
+        if (cinema != null) exitCinema(true)
+        if (!preserveUndo) saveVoiceLayout(listOf(win))
+        val refSlot = slotOf(ref)
+        val sep = minCenterSeparationDeg(ref, refSlot.third, win, refSlot.third)
+        val others = windows.filter { it !== win && it !== ref }.map { it to slotOf(it) }
+        val sign = when (command.side) {
+            VoiceCommands.Side.LEFT -> 1f
+            VoiceCommands.Side.RIGHT -> -1f
+            VoiceCommands.Side.BESIDE -> {
+                val rightYaw = angle(refSlot.first - sep)
+                if (!overlapsAny(rightYaw, refSlot.second, refSlot.third, win, others)) -1f else 1f
+            }
+        }
+        place(win, angle(refSlot.first + sign * sep), refSlot.second, refSlot.third)
+        pin(win)
+        markVoiceWindow(win)
+        setHome(false)
+        focus(win)
+        return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Placed ${win.title} beside ${ref.title}", "${win.title} পাশে রেখেছি"))
+    }
+
+    private fun voiceTilt(
+        command: VoiceCommands.Tilt,
+        target: Window3D?,
+        bangla: Boolean,
+        preserveUndo: Boolean,
+    ): Result {
+        val (win, err) = resolveNamedWindow(command.target, target, command, bangla)
+        if (err != null || win == null) return err!!
+        if (!preserveUndo) saveVoiceLayout(listOf(win))
+        when (command.action) {
+            VoiceCommands.TiltAction.RESET -> {
+                win.panel.pitchTrim = 0
+                win.panel.rollTrim = 0
+            }
+            VoiceCommands.TiltAction.TOWARD -> {
+                val step = if (win.panel.targetPitch > 4f) 6 else -6
+                win.panel.pitchTrim = (win.panel.pitchTrim + step).coerceIn(-45, 45)
+            }
+            VoiceCommands.TiltAction.AWAY -> {
+                val step = if (win.panel.targetPitch > 4f) -6 else 6
+                win.panel.pitchTrim = (win.panel.pitchTrim + step).coerceIn(-45, 45)
+            }
+        }
+        buildWindow(win)
+        markVoiceWindow(win)
+        return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Tilt updated", "টিল্ট ঠিক করেছি"))
+    }
+
+    private fun voiceAnchor(command: VoiceCommands.Anchor, target: Window3D?, bangla: Boolean): Result {
+        val (win, err) = resolveNamedWindow(command.target, target, command, bangla)
+        if (err != null || win == null) return err!!
+        pin(win)
+        markVoiceWindow(win)
+        return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Window anchored", "উইন্ডো স্থির রেখেছি"))
+    }
+
+    private fun voiceWorkspaceLayout(preset: VoiceCommands.LayoutPreset, target: Window3D?, bangla: Boolean): Result = when (preset) {
+        VoiceCommands.LayoutPreset.WORK -> {
+            if (windows.isEmpty()) Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "No open windows", "কোনো উইন্ডো খোলা নেই"))
+            else {
+                saveVoiceLayout(windows)
+                gather()
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Work layout", "ওয়ার্ক লেআউট"))
+            }
+        }
+        VoiceCommands.LayoutPreset.FOCUS -> {
+            val primary = (target ?: focused ?: windows.lastOrNull())
+                ?.takeIf { it in windows && !it.closed }
+                ?: return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "No open windows", "কোনো উইন্ডো খোলা নেই"))
+            exitCinema(true)
+            saveVoiceLayout(windows)
+            val headYaw = deg(atan2(headNow[8], headNow[10]))
+            val headPitch = deg(asin((-headNow[9]).coerceIn(-1f, 1f))).coerceIn(-12f, 16f)
+            place(primary, headYaw, headPitch, 1.85f)
+            pin(primary)
+            val others = windows.filter { it !== primary }
+            others.forEachIndexed { idx, other ->
+                val side = if (idx % 2 == 0) 1f else -1f
+                val ring = (idx / 2 + 1) * 52f
+                place(other, angle(headYaw + side * ring), headPitch, 2.75f)
+                pin(other)
+            }
+            setHome(false)
+            focus(primary)
+            markVoiceWindow(primary)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Focus layout", "ফোকাস লেআউট"))
+        }
+        VoiceCommands.LayoutPreset.CINEMA -> {
+            val win = movieWindow?.takeIf { !it.closed }
+                ?: windows.filterIsInstance<WebWindow>().lastOrNull { !it.closed }
+                ?: target?.takeIf { it in windows && !it.closed }
+                ?: return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Open a video or window first", "আগে একটি ভিডিও বা উইন্ডো খোলো"))
+            if (cinema !== win) toggleCinema(win)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Cinema layout", "সিনেমা লেআউট"))
+        }
+        VoiceCommands.LayoutPreset.RELAX -> {
+            exitCinema(true)
+            if (prefs.environment == Environment.CAMERA) changeWorld(0, resetBlend = true)
+            setHome(false)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Relax mode", "রিল্যাক্স মোড"))
+        }
+    }
+
+    private fun resolveWebWindow(target: Window3D?): WebWindow? =
+        (target as? WebWindow)?.takeIf { !it.closed && it in windows }
+            ?: (focused as? WebWindow)?.takeIf { !it.closed && it in windows }
+            ?: windows.filterIsInstance<WebWindow>().lastOrNull { !it.closed }
+
+    private fun voiceWeb(command: VoiceCommands.WebCommand, target: Window3D?, bangla: Boolean): Result = when (command.action) {
+        VoiceCommands.WebAction.OPEN_URL -> {
+            openWeb("Browser", command.value!!, navigate = true)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening page", "পেজ খুলছি"))
+        }
+        VoiceCommands.WebAction.RELOAD -> {
+            val web = resolveWebWindow(target)
+                ?: return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Open a browser window first", "আগে ব্রাউজার বা ইউটিউব খোলো"))
+            web.reload()
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Reloading", "রিফ্রেশ করছি"))
+        }
+        VoiceCommands.WebAction.SCROLL_DOWN, VoiceCommands.WebAction.SCROLL_UP -> {
+            val dir = if (command.action == VoiceCommands.WebAction.SCROLL_DOWN) 1 else -1
+            val web = resolveWebWindow(target)
+            if (web != null && (target == null || target === web)) {
+                web.scrollPage(dir)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, if (dir > 0) "Scrolling down" else "Scrolling up", if (dir > 0) "নিচে নামছি" else "উপরে উঠছি"))
+            } else if (target is AppWindow && !target.closed && target.displayId >= 0) {
+                target.scroll(0.5f, 0.5f, 0f, if (dir > 0) -3f else 3f)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, if (dir > 0) "Scrolling down" else "Scrolling up", if (dir > 0) "নিচে নামছি" else "উপরে উঠছি"))
+            } else {
+                Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Select a scrollable window", "স্ক্রল করার মতো উইন্ডো বেছে নাও"))
+            }
+        }
+        VoiceCommands.WebAction.SELECT_RESULT -> {
+            val web = resolveWebWindow(target)
+                ?: return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Open YouTube or browser first", "আগে ইউটিউব বা ব্রাউজার খোলো"))
+            val idx = command.index ?: 1
+            web.openResult(idx)
+            markVoiceWindow(web)
+            Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening result $idx", "$idx নম্বর ফলাফল খুলছি"))
+        }
+    }
+
+    private fun voicePlayback(command: VoiceCommands.Command, target: Window3D?, bangla: Boolean): Result {
+        val movie = movieWindow?.takeIf { !it.closed }
+        if (movie == null && (command == VoiceCommands.Playback.PLAY || command == VoiceCommands.Playback.PAUSE)) {
+            val web = resolveWebWindow(target)
+            if (web != null) {
+                val play = command == VoiceCommands.Playback.PLAY
+                web.mediaControl(play)
+                return Result(
+                    Outcome.COMPLETED,
+                    if (play) VoiceFeedback.say(bangla, "Playing", "চালাচ্ছি")
+                    else VoiceFeedback.say(bangla, "Paused", "পজ করেছি"),
+                )
+            }
+        }
+        if (movie == null) {
+            return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Open a local video first", "আগে একটি লোকাল ভিডিও খোলো"))
+        }
+        return when (command) {
+            VoiceCommands.Playback.PLAY -> {
+                movie.play()
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Playing", "চালাচ্ছি"))
+            }
+            VoiceCommands.Playback.PAUSE -> {
+                movie.pause()
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Paused", "পজ করেছি"))
+            }
+            is VoiceCommands.Seek -> {
+                movie.seekBy(command.seconds * 1000L)
+                Result(
+                    Outcome.COMPLETED,
+                    if (command.seconds < 0) VoiceFeedback.say(bangla, "Rewinding", "পিছিয়ে দিচ্ছি")
+                    else VoiceFeedback.say(bangla, "Skipping ahead", "এগিয়ে দিচ্ছি"),
+                )
+            }
+            is VoiceCommands.SeekTo -> {
+                movie.seekTo(command.positionMs)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Jumped to timestamp", "নির্দিষ্ট সময়ে গেলাম"))
+            }
+            is VoiceCommands.Speed -> {
+                movie.setSpeed(command.rate)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Speed ${movie.speedLabel()}", "স্পিড ${movie.speedLabel()}"))
+            }
+            is VoiceCommands.VideoFormat -> {
+                movie.setFormat(command.format)
+                Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, movie.formatLabel(), movie.formatLabel()))
+            }
+            else -> Result(Outcome.FAILED, VoiceFeedback.say(bangla, "Try a playback command", "প্লেব্যাক কমান্ড চেষ্টা করো"))
+        }
+    }
+
+    private fun setNumbersVisible(show: Boolean) {
+        if (numbersVisible == show) return
+        numbersVisible = show
+        windows.forEach(::buildWindow)
+        windows.filterIsInstance<WebWindow>().forEach { it.showNumberMarkers(show && it === focused) }
+    }
+
+    private fun voiceSetNumbers(show: Boolean, target: Window3D?, bangla: Boolean): Result {
+        if (show && windows.isEmpty()) {
+            return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "No open windows", "কোনো উইন্ডো খোলা নেই"))
+        }
+        if (show && target != null && target in windows) focus(target)
+        setNumbersVisible(show)
+        return Result(
+            Outcome.COMPLETED,
+            if (show) VoiceFeedback.say(bangla, "Say a number", "নম্বর বলো")
+            else VoiceFeedback.say(bangla, "Numbers hidden", "নম্বর লুকিয়েছি"),
+        )
+    }
+
+    private fun voicePickNumber(number: Int, target: Window3D?, bangla: Boolean): Result {
+        if (numbersVisible) {
+            val web = resolveWebWindow(target)
+            if (web != null && windows.size == 1) {
+                web.clickNumberedMarker(number)
+                numbersVisible = false
+                buildWindow(web)
+                return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Selected $number", "$number নম্বর বেছে নিয়েছি"))
+            }
+            val chosen = windows.getOrNull(number - 1)
+            if (chosen != null) {
+                setNumbersVisible(false)
+                setHome(false)
+                focus(chosen)
+                markVoiceWindow(chosen)
+                return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Selected ${chosen.title}", "${chosen.title} বেছে নিয়েছি"))
+            }
+        }
+        val web = resolveWebWindow(target)
+        if (web != null) {
+            web.openResult(number)
+            markVoiceWindow(web)
+            return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Opening item $number", "$number নম্বর খুলছি"))
+        }
+        return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Say Show numbers first", "আগে 'নম্বর দেখাও' বলো"))
+    }
+
+    private fun voiceDictate(payload: String, target: Window3D?, bangla: Boolean): Result {
+        val dest = if (appSearchActive && homeVisible && tab == Tab.APPS) null else (target ?: focused)
+        if (dest == null && !(appSearchActive && homeVisible && tab == Tab.APPS)) {
+            return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "Select a text window first", "আগে একটি উইন্ডো বেছে নাও"))
+        }
+        if (dest is AppWindow && payload.any { it.code > 127 }) {
+            return Result(
+                Outcome.UNAVAILABLE,
+                VoiceFeedback.say(
+                    bangla,
+                    "Bengali typing works in Browser & Search; Android apps need accessibility setup",
+                    "বাংলা টাইপিং ব্রাউজার ও সার্চে কাজ করে; অন্য অ্যাপের জন্য অ্যাক্সেসিবিলিটি সেটআপ লাগবে",
+                ),
+            )
+        }
+        voiceDictationTarget = dest
+        voiceDictationDraft = payload
+        rebuildVoicePanel()
+        return Result(Outcome.NEEDS_CONFIRMATION, VoiceFeedback.say(bangla, "Review text and tap Insert", "লেখা দেখে Insert ট্যাপ করো"))
+    }
+
+    private fun voiceDictateEdit(action: VoiceCommands.DictateEditAction, bangla: Boolean): Result {
+        val draft = voiceDictationDraft
+            ?: return Result(Outcome.UNAVAILABLE, VoiceFeedback.say(bangla, "No text draft open", "কোনো লেখা খোলা নেই"))
+        when (action) {
+            VoiceCommands.DictateEditAction.DELETE_WORD -> {
+                val trimmed = draft.trimEnd()
+                val idx = trimmed.lastIndexOfAny(charArrayOf(' ', '\n'))
+                voiceDictationDraft = if (idx >= 0) trimmed.substring(0, idx + 1) else ""
+                rebuildVoicePanel()
+                return Result(Outcome.NEEDS_CONFIRMATION, VoiceFeedback.say(bangla, "Updated draft", "শব্দ মুছেছি"))
+            }
+            VoiceCommands.DictateEditAction.NEW_LINE -> {
+                voiceDictationDraft = "$draft\n"
+                rebuildVoicePanel()
+                return Result(Outcome.NEEDS_CONFIRMATION, VoiceFeedback.say(bangla, "Added new line", "নতুন লাইন যোগ করেছি"))
+            }
+            VoiceCommands.DictateEditAction.CLEAR -> {
+                voiceDictationDraft = ""
+                rebuildVoicePanel()
+                return Result(Outcome.NEEDS_CONFIRMATION, VoiceFeedback.say(bangla, "Draft cleared", "লেখা মুছেছি"))
+            }
+            VoiceCommands.DictateEditAction.CANCEL -> {
+                voiceDictationDraft = null
+                voiceDictationTarget = null
+                rebuildVoicePanel()
+                return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Cancelled", "বাতিল করেছি"))
+            }
+            VoiceCommands.DictateEditAction.SEND -> {
+                val targetWin = voiceDictationTarget
+                if (targetWin is AppWindow) {
+                    return Result(Outcome.NEEDS_CONFIRMATION, VoiceFeedback.say(bangla, "Tap Insert to send into ${targetWin.title}", "${targetWin.title}-এ বসাতে Insert ট্যাপ করো"))
+                }
+                insertDictation()
+                return Result(Outcome.COMPLETED, VoiceFeedback.say(bangla, "Inserted text", "লেখা বসিয়েছি"))
+            }
+        }
+    }
+
+    private fun insertDictation() {
+        val draft = voiceDictationDraft ?: return
+        val dest = voiceDictationTarget
+        voiceDictationDraft = null
+        voiceDictationTarget = null
+        if (draft.isNotEmpty()) {
+            if (appSearchActive && homeVisible && tab == Tab.APPS) {
+                appQuery = (appQuery + draft).take(24)
+                keyboardPreview = appQuery
+                page = 0
+                buildHome()
+            } else if (dest != null && !dest.closed) {
+                dest.typeText(draft)
+            }
+        }
+        rebuildVoicePanel()
+    }
+
     private fun label(
         panel: Panel, value: String, x: Float, y: Float, em: Float,
         weight: Int = 500, maxEm: Float = 40f, align: Float = 0f, alpha: Float = 1f,
@@ -550,6 +1436,8 @@ class Scene(
         }
         base.radius = size / 2
         base.tooltip = tooltip
+        // Looking at a microphone must never grant a listening session.
+        base.allowDwell = glyph != Glyph.MIC && glyph != Glyph.WAVE
         base.onClick = action
         panel.add(base)
         panel.add(Element(x, y, size * 0.5f, size * 0.5f, Shaders.IMAGE).apply { tex = text.glyph(glyph).id; z = 0.008f })
@@ -756,15 +1644,7 @@ class Scene(
             else Element(x, y, 0.42f, 0.255f, Shaders.GLASS).apply { color = floatArrayOf(0f, 0f, 0f, 0f) }
             card.radius = 0.045f
             card.lift = 0.05f
-            card.onClick = {
-                prefs.environment = kind
-                environment.select(kind)
-                if (kind != Environment.CAMERA) { immersion = 0; environment.immersion = 0f }
-                statusText = ""
-                syncWorldAudioNow()
-                host.settingsChanged()
-                buildHome()
-            }
+            card.onClick = { changeWorld(kind) }
             home.add(card)
             val selected = prefs.environment == kind
             label(home, if (selected) "● $name" else name, x, y - 0.085f, 0.036f, 650).apply { z = 0.01f; lift = 0.05f }
@@ -798,6 +1678,19 @@ class Scene(
             home.add(Element(x, y, 0.048f, 0.048f, Shaders.IMAGE).apply { tex = text.glyph(glyph).id; z = 0.008f })
         }
         label(home, "$immersion%", 0.425f, y, 0.04f, 650).z = 0.005f
+    }
+
+    private fun changeWorld(kind: Int, resetBlend: Boolean = kind != Environment.CAMERA) {
+        prefs.environment = kind
+        environment.select(kind)
+        if (resetBlend) {
+            immersion = 0
+            environment.immersion = 0f
+        }
+        statusText = ""
+        syncWorldAudioNow()
+        host.settingsChanged()
+        if (tab == Tab.ENVIRONMENTS) buildHome()
     }
 
     private fun toggleWorldMute() {
@@ -1160,13 +2053,123 @@ class Scene(
     fun onPcPause() {
         pcWindow?.takeIf { !it.closed }?.setActive(false)
         macWindow?.takeIf { !it.closed }?.setActive(false)
-        webWindow?.takeIf { !it.closed }?.setActive(false)
+        windows.filterIsInstance<WebWindow>().forEach { it.setActive(false) }
     }
 
     fun onPcResume() {
         pcWindow?.takeIf { !it.closed }?.setActive(true)
         macWindow?.takeIf { !it.closed }?.setActive(true)
-        webWindow?.takeIf { !it.closed }?.setActive(true)
+        windows.filterIsInstance<WebWindow>().forEach { it.setActive(true) }
+    }
+
+    fun configureVoice(enabled: Boolean, continuous: Boolean) {
+        voiceEnabled = enabled
+        voiceContinuous = continuous
+        statusAt = 0L
+        if (wrist.visible) buildWrist()
+    }
+
+    fun showVoiceState(state: String?) {
+        if (state == voiceState) return
+        val changed = (state != null) != (voiceState != null)
+        voiceState = state
+        if (state != null) voiceCardUntil = 0L
+        if (changed) {
+            statusAt = 0L
+            if (wrist.visible) buildWrist()
+        }
+        rebuildVoicePanel()
+    }
+
+    internal fun showVoiceOutcome(transcript: String, result: Result) {
+        voiceTranscript = transcript.trim()
+        voiceReplyText = result.message
+        voiceOutcomeTone = result.tone
+        voiceCardUntil = SystemClock.uptimeMillis() + 2800L
+        if (voiceState != null) {
+            toast(result.message)
+        }
+        rebuildVoicePanel()
+    }
+
+    private fun rebuildVoicePanel() {
+        val now = SystemClock.uptimeMillis()
+        val draft = voiceDictationDraft
+        val state = voiceState
+        val showOutcome = state == null && draft == null && now < voiceCardUntil && voiceReplyText.isNotEmpty()
+        voicePanel.visible = draft != null || state != null || showOutcome
+        if (!voicePanel.visible) return
+        voicePanel.rebuild {
+            if (draft != null) {
+                val targetName = if (appSearchActive && homeVisible && tab == Tab.APPS) "App Search"
+                    else voiceDictationTarget?.title ?: "Window"
+                val preview = draft.replace('\n', ' ').trim().let {
+                    if (it.length > 34) "…${it.takeLast(33)}" else if (it.isEmpty()) "(empty)" else "“$it”"
+                }
+                voicePanel.add(Element(0f, 0f, .86f, .24f, Shaders.GLASS).apply {
+                    radius = .055f; color = floatArrayOf(.05f, .06f, .10f, .82f)
+                })
+                label(voicePanel, "Type into $targetName", 0f, .078f, .028f, 650, 26f, alpha = .78f).z = .007f
+                label(voicePanel, preview, 0f, .020f, .036f, 600, 28f).z = .007f
+                val actions = listOf(
+                    Triple(-.25f, "Cancel") {
+                        voiceDictationDraft = null
+                        voiceDictationTarget = null
+                        rebuildVoicePanel()
+                    },
+                    Triple(0f, "Clear") {
+                        voiceDictationDraft = ""
+                        rebuildVoicePanel()
+                    },
+                    Triple(.25f, "Insert") { insertDictation() },
+                )
+                for ((x, title, act) in actions) {
+                    val primary = title == "Insert"
+                    voicePanel.add(Element(x, -.066f, .21f, .072f, Shaders.SOLID).apply {
+                        radius = .036f
+                        color = if (primary) floatArrayOf(.18f, .60f, .96f, .92f) else floatArrayOf(1f, 1f, 1f, .16f)
+                        hitPad = .012f; z = .007f
+                        allowDwell = !primary
+                        onClick = act
+                    })
+                    label(voicePanel, title, x, -.066f, .030f, 650, 12f).z = .010f
+                }
+                return@rebuild
+            }
+            if (state != null) {
+                val tint = if (state == "Understanding…") floatArrayOf(.8f, .68f, 1f, 1f)
+                    else floatArrayOf(.36f, .91f, 1f, 1f)
+                voicePanel.add(Element(0f, 0f, .63f, .13f, Shaders.GLASS).apply {
+                    radius = h / 2
+                    color = floatArrayOf(.02f, .06f, .13f, .75f)
+                })
+                voicePanel.add(Element(-.238f, 0f, .063f, .063f, Shaders.IMAGE).apply {
+                    tex = text.glyph(Glyph.WAVE).id
+                    color = tint
+                    z = .007f
+                })
+                label(voicePanel, state, 0f, 0f, .043f, 600, 8.6f).z = .007f
+                button(voicePanel, Glyph.STOP, .24f, 0f, .105f, selected = true, tooltip = "Stop listening") {
+                    host.stopVoice()
+                }
+                return@rebuild
+            }
+            val heard = voiceTranscript.let { if (it.length > 32) "“${it.take(31)}…”" else "“$it”" }
+            val replyColor = when (voiceOutcomeTone) {
+                Tone.POSITIVE -> floatArrayOf(.39f, 1f, .75f, 1f)
+                Tone.WARNING -> floatArrayOf(1f, .76f, .34f, 1f)
+                Tone.ERROR -> floatArrayOf(1f, .52f, .48f, 1f)
+                Tone.NORMAL -> floatArrayOf(1f, 1f, 1f, .94f)
+            }
+            voicePanel.add(Element(0f, 0f, .74f, .155f, Shaders.GLASS).apply {
+                radius = .072f
+                color = floatArrayOf(.02f, .06f, .13f, .78f)
+            })
+            label(voicePanel, heard, 0f, .028f, .029f, 500, 26f, alpha = .78f).z = .007f
+            label(voicePanel, voiceReplyText, 0f, -.028f, .036f, 650, 28f).apply {
+                color = replyColor; z = .007f
+            }
+        }
     }
 
     private fun refreshStatus() {
@@ -1180,7 +2183,9 @@ class Scene(
         val sound = prefs.environment != Environment.CAMERA || immersion > 0
         val muted = prefs.worldMuted
         val count = windows.size
-        val value = "$time|$battery|$temp|$finding|${prefs.hands}|$handSeen|$count|$sound|$muted"
+        val listening = voiceState != null
+        val showConversation = voiceContinuous && !listening
+        val value = "$time|$battery|$temp|$finding|${prefs.hands}|$handSeen|$count|$sound|$muted|$voiceEnabled|$showConversation|$listening"
         if (value == statusText) return
         statusText = value
         status.rebuild {
@@ -1188,7 +2193,8 @@ class Scene(
             val mint = floatArrayOf(.39f, 1f, .75f, 1f)
             val amber = floatArrayOf(1f, .73f, .32f, 1f)
             val width = .68f + (if (prefs.hands) .10f else 0f) + (if (finding) .10f else 0f) +
-                (if (count > 0) .39f else .12f) + (if (sound) .12f else 0f)
+                (if (count > 0) .39f else .12f) + (if (sound) .12f else 0f) +
+                (if (voiceEnabled) .12f else 0f) + (if (showConversation) .12f else 0f)
             status.add(Element(0f, 0f, width, .125f, Shaders.GLASS).apply {
                 radius = h / 2; color = floatArrayOf(.025f, .035f, .06f, .42f); blocks = false
             })
@@ -1225,7 +2231,20 @@ class Scene(
                 icon(Glyph.HAND, left + .05f, if (handSeen) mint else white, .065f)
                 left += .10f
             }
-            if (count > 0 || sound) divider(left + .012f)
+            if (count > 0 || sound || voiceEnabled) divider(left + .012f)
+            if (voiceEnabled) {
+                button(status, if (listening) Glyph.STOP else Glyph.MIC, left + .073f, 0f, .11f,
+                    selected = listening, tooltip = if (listening) "Stop listening" else "Speak one command") {
+                    if (listening) host.stopVoice() else host.startVoice(false)
+                }
+                left += .12f
+                if (showConversation) {
+                    button(status, Glyph.WAVE, left + .073f, 0f, .11f, tooltip = "Start conversation") {
+                        host.startVoice(true)
+                    }
+                    left += .12f
+                }
+            }
             if (count > 0) {
                 status.add(Element(left + .087f, 0f, .14f, .105f, Shaders.SOLID).apply {
                     radius = h / 2; color = floatArrayOf(1f, 1f, 1f, 0f)
@@ -1299,27 +2318,31 @@ class Scene(
     }
 
     /** Opens the built-in Shizuku-free YouTube WebView window (or brings it to the front). */
-    fun openYouTube() {
-        webWindow?.takeIf { !it.closed }?.let { win ->
+    fun openYouTube() = openWeb("YouTube", WebWindow.YOUTUBE_URL)
+
+    private fun openWeb(title: String, url: String, navigate: Boolean = false) {
+        hideKeyboard()
+        if (cinema?.title != title) exitCinema(true)
+        windows.filterIsInstance<WebWindow>().firstOrNull { it.title == title }?.let { win ->
+            if (navigate) win.navigate(url)
             windows.remove(win); windows.add(win)
             arrange(); setHome(false); return
         }
         val existing = windows.toList()
-        val win = host.openYouTube()
+        val win = host.openWeb(url, title)
         win.onChanged = {
-            if (!win.closed && webWindow === win) buildWindow(win)
+            host.onGl { if (!win.closed && win in windows) buildWindow(win) }
         }
         win.onWantKeyboard = {
             host.onGl {
                 if (!win.closed && !homeVisible) showKeyboard(win)
             }
         }
-        webWindow = win
         windows.add(win)
         buildWindow(win)
         openWithSlideLayout(win, existing)
         setHome(false)
-        if (windows.size > 1) toast("Opened YouTube (${windows.size} open)")
+        if (windows.size > 1) toast("Opened $title (${windows.size} open)")
     }
 
     /** Opens a local video inside a 2D/3D hardware-accelerated ExoPlayer cinema window. */
@@ -1507,6 +2530,17 @@ class Scene(
         if (win is WebWindow) label(p, win.pageStatus, 0f, -0.25f, 0.036f, 500, 34f, alpha = 0.85f).z = 0.0008f
         if (win is MovieWindow) label(p, win.statusText, 0f, -0.25f, 0.036f, 500, 34f, alpha = 0.85f).z = 0.0008f
         p.add(Element(0f, 0f, w, h, Shaders.IMAGE).apply { radius = 0.055f; tex = win.tex; window = win; alpha = if (win.hasFrame) 1f else 0f; z = 0.001f })
+        if (numbersVisible) {
+            val idx = windows.indexOf(win)
+            if (idx in 0..8) {
+                val bx = -w / 2f + 0.075f
+                val by = h / 2f - 0.075f
+                p.add(Element(bx, by, 0.095f, 0.095f, Shaders.SOLID).apply {
+                    radius = 0.0475f; color = floatArrayOf(0.08f, 0.50f, 0.98f, 0.94f); z = 0.015f
+                })
+                label(p, (idx + 1).toString(), bx, by, 0.042f, 700, 4f).z = 0.018f
+            }
+        }
 
         win.firstControl = p.elements.size
         val controls = win.controls
@@ -1807,6 +2841,14 @@ class Scene(
                     !prefs.worldMuted,
                 ) { toggleWorldMute() }
             )
+            if (voiceEnabled) {
+                val active = voiceState != null
+                add(WristItem(if (active) Glyph.STOP else Glyph.MIC,
+                    if (active) "Stop listening" else "Speak one command", active) {
+                    wrist.visible = false
+                    if (active) host.stopVoice() else host.startVoice(false)
+                })
+            }
             add(WristItem(Glyph.PLUS, "Open another app", action = ::showAllApps))
         }
         val step = 0.16f
@@ -1942,6 +2984,14 @@ class Scene(
     fun close(win: Window3D) {
         if (pressed?.panel === win.panel) cancelInput()
         if (!windows.remove(win)) return
+        if (win === voiceMarker) voiceMarker = null
+        if (win === voiceDictationTarget) {
+            voiceDictationTarget = null
+            voiceDictationDraft = null
+            rebuildVoicePanel()
+        }
+        if (win in voiceClarifyTargets) clearClarification()
+        lastLayout = emptyList()
         room.releaseAnchor(win)
         if (cinema === win) exitCinema(false)
         if (pressed?.element?.window === win) pressed = null
@@ -1953,7 +3003,6 @@ class Scene(
         win.releaseTexture()
         if (win is PcWindow) pcWindow = null
         if (win is MacWindow) macWindow = null
-        if (win is WebWindow) webWindow = null
         if (win is MovieWindow) movieWindow = null
         if (focused === win || windows.isEmpty()) hideKeyboard()
         arrange()
@@ -2002,11 +3051,13 @@ class Scene(
     }
 
     fun onHome() {
+        if (voiceState != null) voiceInterrupted = true
         if (tutorial.active || scanning) return
         if (windows.isNotEmpty()) setHome(!homeVisible)
     }
 
     fun onKey(action: Int, code: Int, meta: Int): Boolean {
+        if (voiceState != null) voiceInterrupted = true
         val win = focused as? AppWindow ?: return false
         if (homeVisible || tutorial.active) return false
         shell.call { it.key(win.displayId, action, code, meta) }
@@ -2014,6 +3065,7 @@ class Scene(
     }
 
     fun onScroll(h: Float, v: Float) {
+        if (voiceState != null) voiceInterrupted = true
         val target = hit ?: return
         val win = target.element?.window
         if (win != null) win.scroll(target.x / win.width + 0.5f, 0.5f - target.y / win.height, h, v)
@@ -2023,6 +3075,7 @@ class Scene(
     fun centerLauncher() { centerPending = true }
 
     fun recentered() {
+        lastLayout = emptyList()
         centerLauncher()
         tutorialPanel.targetYaw = deg(atan2(headNow[8], headNow[10]))
         tutorialPanel.settle()
@@ -2052,7 +3105,7 @@ class Scene(
         val kbFactor = if (keyboardPreviewScale > 0f) keyboardPreviewScale else prefs.keyboardScalePct / 100f
         val kbTarget = nextBase * kbFactor
         if (home.targetScale == scale && tutorialPanel.targetScale == helpScale && abs(keyboard.targetScale - kbTarget) < 0.001f) return
-        for (p in listOf(home, tabs, status, toast, darkPrompt, scan, wrist)) p.targetScale = scale
+        for (p in listOf(home, tabs, status, toast, darkPrompt, scan, wrist, voicePanel)) p.targetScale = scale
         keyboardBaseScale = nextBase
         keyboard.targetScale = kbTarget
         tutorialPanel.targetScale = helpScale
@@ -2274,6 +3327,9 @@ class Scene(
 
     fun press(): Boolean {
         if (isDown) return true
+        if (voiceState != null) voiceInterrupted = true
+        voiceMarker = null
+        clearClarification()
         // Ensure tapping the always-visible bottom dock or move handle responds on the very first pinch.
         if (pointerActive && !homeVisible) {
             for (w in windows.asReversed()) {
@@ -2292,6 +3348,7 @@ class Scene(
             setHome(false)
             return false
         }
+        if (h?.panel?.free == true) lastLayout = emptyList()
         hit = h; pressed = h; isDown = true; clickFiredOnDown = false
         holdEngaged = false; host.setHolding(false)
         downAt = SystemClock.uptimeMillis(); longFired = false; swiped = false
@@ -2490,6 +3547,7 @@ class Scene(
     }
 
     private fun panels(): List<Panel> = buildList {
+        if (voicePanel.alpha > 0.01f) add(voicePanel)
         if (toast.alpha > 0.01f) add(toast)
         if (tutorialPanel.alpha > 0.01f) add(tutorialPanel)
         if (darkPrompt.alpha > 0.01f) add(darkPrompt)
@@ -2527,7 +3585,7 @@ class Scene(
 
     private fun updateDwell(dt: Float) {
         val e = hit?.element
-        if (!prefs.dwell || tutorial.active || handSeen || isDown || e == null || e.grab || e.slider) {
+        if (!prefs.dwell || tutorial.active || handSeen || isDown || e == null || !e.allowDwell || e.grab || e.slider) {
             dwell = 0f; dwellElement = e; return
         }
         val still = ray[0] * dwellRay[0] + ray[1] * dwellRay[1] + ray[2] * dwellRay[2] > DWELL_COS
@@ -2673,6 +3731,15 @@ class Scene(
         home.update(ease, eye, launcherPose)
         tabs.update(ease, eye, launcherPose, -.86f)
         status.update(ease, eye, launcherPose, .84f)
+        if (voicePanel.visible && voiceState == null && voiceDictationDraft == null && now > voiceCardUntil) {
+            voicePanel.visible = false
+        }
+        if (voiceClarifyTargets.isNotEmpty() && now > voiceClarifyUntil) {
+            clearClarification()
+        }
+        if (voicePanel.visible || voicePanel.alpha > .01f) {
+            voicePanel.update(ease, eye, headNow, -.66f)
+        }
         for (p in listOf(toast, darkPrompt, scan, tutorialPanel, wrist)) p.update(ease, eye)
         darkPrompt.visible = darkPromptVisible && !scanning && !locating && !tutorial.active
         keyboard.visible = keyboardVisible && (!homeVisible || (tab == Tab.APPS && appSearchActive)) && !scanning && !tutorial.active
@@ -3055,9 +4122,46 @@ class Scene(
         }
         if (wallAlpha > 0.02f) drawWalls(viewProj)
         Gl.bind(0, environment.texture)
-        for (panel in panels().asReversed()) for (e in panel.elements) drawElement(panel, e, eyeIndex)
+        for (panel in panels().asReversed()) {
+            for (e in panel.elements) drawElement(panel, e, eyeIndex)
+            if (prefs.voiceCursor && (panel === (voiceTarget ?: voiceMarker)?.panel ||
+                    voiceClarifyTargets.any { it.panel === panel })) {
+                drawVoiceMarker(panel)
+            }
+        }
         drawTooltip()
         drawPointer()
+    }
+
+    // A separate, non-clickable cursor above the target follows the window in both eyes.
+    private fun drawVoiceMarker(panel: Panel) {
+        if (homeVisible || !panel.visible) return
+        val clarifying = voiceClarifyTargets.firstOrNull { it.panel === panel }
+        val win = clarifying ?: voiceTarget ?: voiceMarker ?: return
+        val remaining = markerUntil - SystemClock.uptimeMillis()
+        if (clarifying == null && voiceTarget == null && remaining <= 0) {
+            voiceMarker = null
+            return
+        }
+        val alpha = if (clarifying != null || voiceTarget != null) 1f else (remaining / 350f).coerceIn(0f, 1f)
+        markerRing.alpha = alpha
+        markerDot.alpha = alpha
+        markerRing.y = win.height / 2f + .06f
+        markerDot.y = markerRing.y
+        when {
+            clarifying != null -> {
+                markerRing.color[0] = 1f; markerRing.color[1] = .76f; markerRing.color[2] = .28f
+            }
+            voiceTarget != null -> {
+                markerRing.color[0] = .24f; markerRing.color[1] = .85f; markerRing.color[2] = 1f
+            }
+            else -> {
+                markerRing.color[0] = .24f; markerRing.color[1] = 1f; markerRing.color[2] = .65f
+            }
+        }
+        markerDot.color = markerRing.color
+        drawElement(panel, markerRing)
+        drawElement(panel, markerDot)
     }
 
     private fun drawTooltip() {

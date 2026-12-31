@@ -54,6 +54,11 @@ class Prefs(context: Context) {
     /** PC/Mac target: 8-digit pairing code (mac/VYRA.app), "usb", or "host[:port]" (H.264 TCP stream). */
     var pcAddress by string("pcAddress", "")
     var pcAuto by bool("pcAuto", false)
+    var voiceEnabled by bool("voiceEnabled", false)
+    var voiceContinuous by bool("voiceContinuous", false)
+    var voiceCursor by bool("voiceCursor", true)
+    var voiceSpoken by bool("voiceSpoken", false)
+    var voiceLanguage by string("voiceLanguage", "auto")
 
     private fun string(key: String, default: String) = object : ReadWriteProperty<Prefs, String> {
         override fun getValue(thisRef: Prefs, property: KProperty<*>) = store.getString(key, default) ?: default

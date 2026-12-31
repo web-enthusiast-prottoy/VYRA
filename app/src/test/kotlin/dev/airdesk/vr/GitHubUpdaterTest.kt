@@ -25,6 +25,13 @@ class GitHubUpdaterTest {
     }
 
     @Test
+    fun stableReleaseSupersedesSameVersionPreview() {
+        assertTrue(GitHubUpdater.isNewerVersion("v0.25", "0.25-preview"))
+        assertFalse(GitHubUpdater.isNewerVersion("v0.25-preview", "0.25-preview"))
+        assertFalse(GitHubUpdater.isNewerVersion("v0.25-preview", "0.25"))
+    }
+
+    @Test
     fun releaseParserPicksApkAssetAndSkipsDrafts() {
         val json = """
             {

@@ -298,6 +298,10 @@ class WorldAudio {
     private val wake = Object()
     @Volatile private var alive = true
     @Volatile private var paused = false
+    @Volatile private var ducked = false
+    @Volatile private var lastKind = -1
+    @Volatile private var lastLevel = 0f
+    @Volatile private var lastMuted = false
 
     private val thread = Thread({
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -362,7 +366,17 @@ class WorldAudio {
     }, "VYRA-WorldAudio").apply { isDaemon = true; start() }
 
     fun setWorld(kind: Int, level: Float, muted: Boolean) {
-        engine.setState(kind, level, muted)
+        lastKind = kind
+        lastLevel = level
+        lastMuted = muted
+        engine.setState(kind, if (ducked) level * 0.2f else level, muted)
+        synchronized(wake) { wake.notifyAll() }
+    }
+
+    fun setDucked(duck: Boolean) {
+        if (ducked == duck) return
+        ducked = duck
+        engine.setState(lastKind, if (duck) lastLevel * 0.2f else lastLevel, lastMuted)
         synchronized(wake) { wake.notifyAll() }
     }
 

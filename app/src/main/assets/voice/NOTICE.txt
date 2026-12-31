@@ -1,0 +1,9 @@
+VYRA Voice uses TinyASR by dkaraush, licensed under Apache 2.0.
+Source https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+The downloaded models come from the models directory of that same revision.
+See LICENSE.tinyasr for the license text.
+
+VYRA's offline recognizer links the Rust jni crate (0.21.1) and dependencies
+recorded in native/voice/Cargo.lock. See LICENSE.rust-dependencies for
+their notices. The JNI interface and speech endpoint logic are in
+native/voice/src.

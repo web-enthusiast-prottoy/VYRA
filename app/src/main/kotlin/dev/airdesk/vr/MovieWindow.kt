@@ -131,18 +131,19 @@ class MovieWindow(
 
     fun togglePlay() = activity.runOnUiThread {
         val exo = player ?: return@runOnUiThread
-        if (exo.isPlaying) {
-            exo.pause()
-        } else {
-            if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
-            exo.play()
-        }
+        if (exo.isPlaying) exo.pause() else play()
         positionMs = exo.currentPosition.coerceAtLeast(0L)
         durationMs = exo.duration.coerceAtLeast(0L)
     }
 
     fun pause() = activity.runOnUiThread {
         player?.pause()
+    }
+
+    fun play() = activity.runOnUiThread {
+        val exo = player ?: return@runOnUiThread
+        if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
+        exo.play()
     }
 
     fun seekBy(deltaMs: Long) = activity.runOnUiThread {
@@ -153,14 +154,33 @@ class MovieWindow(
         positionMs = next
     }
 
+    fun seekTo(targetMs: Long) = activity.runOnUiThread {
+        val exo = player ?: return@runOnUiThread
+        val dur = exo.duration.coerceAtLeast(0L)
+        val next = targetMs.coerceIn(0L, if (dur > 0L) dur else targetMs.coerceAtLeast(0L))
+        exo.seekTo(next)
+        positionMs = next
+    }
+
     fun nextFormat() {
-        format = (format + 1) % formats.size
+        setFormat((format + 1) % formats.size)
+    }
+
+    fun setFormat(index: Int) {
+        if (index !in formats.indices || index == format) return
+        format = index
         recomputeBounds()
         refreshLabel()
     }
 
     fun nextSpeed() {
-        speedIdx = (speedIdx + 1) % speeds.size
+        setSpeed(speeds[(speedIdx + 1) % speeds.size])
+    }
+
+    fun setSpeed(rate: Float) {
+        val index = speeds.indexOfFirst { it == rate }
+        if (index < 0) return
+        speedIdx = index
         val speed = speeds[speedIdx]
         activity.runOnUiThread { player?.setPlaybackSpeed(speed) }
         refreshLabel()

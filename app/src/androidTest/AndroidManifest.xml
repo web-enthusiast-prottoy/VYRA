@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <instrumentation android:name="dev.airdesk.vr.TrackingSmoke"
         android:targetPackage="dev.airdesk.vr" />
+    <instrumentation android:name="dev.airdesk.vr.VoiceSmoke"
+        android:targetPackage="dev.airdesk.vr" />
 </manifest>

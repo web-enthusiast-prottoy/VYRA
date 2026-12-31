@@ -30,6 +30,7 @@ class Element(var x: Float, var y: Float, var w: Float, var h: Float, val mode: 
     var press = 0f
     var drawScale = 1f
     var disabled = false
+    var allowDwell = true
 
     val interactive get() = onClick != null || window != null || grab || corner || slider
 }

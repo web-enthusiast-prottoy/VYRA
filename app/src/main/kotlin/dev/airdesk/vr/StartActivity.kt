@@ -1,6 +1,7 @@
 package dev.airdesk.vr
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -8,6 +9,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -31,6 +34,19 @@ import rikka.shizuku.Shizuku
 /** visionOS Liquid Glass startup screen for VYRA with categorized settings and 3D launch splash. */
 class StartActivity : ComponentActivity() {
     private lateinit var prefs: Prefs
+    private lateinit var voice: VoiceSettings
+    private val voiceHandler = Handler(Looper.getMainLooper())
+    private var testEngine: VoiceEngine? = null
+    private var testSession = 0
+    private var testMessage = ""
+    private var voiceStatus: TextView? = null
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        voice.enabled = granted && voice.ready
+        if (!granted) {
+            Toast.makeText(this, "Allow microphone access in Android settings to use voice", Toast.LENGTH_LONG).show()
+        }
+        render()
+    }
     private lateinit var rootFrame: FrameLayout
     private lateinit var list: LinearLayout
     private var savePc: (() -> Unit)? = null
@@ -78,6 +94,7 @@ class StartActivity : ComponentActivity() {
         super.onCreate(state)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         prefs = Prefs(this)
+        voice = VoiceSettings(this)
         tab = state?.getInt("tab", 1) ?: 1
         stereo = state?.getBoolean("stereo", prefs.stereo) ?: prefs.stereo
 
@@ -129,6 +146,7 @@ class StartActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!voice.ready || !voice.microphoneGranted) voice.enabled = false
         render()
     }
 
@@ -139,6 +157,8 @@ class StartActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        stopVoiceTest()
+        voiceHandler.removeCallbacksAndMessages(null)
         intro?.dismiss()
         super.onPause()
         savePc?.invoke()
@@ -155,6 +175,8 @@ class StartActivity : ComponentActivity() {
     }
 
     private fun render() {
+        voiceStatus = null
+        voiceHandler.removeCallbacks(refreshDownload)
         savePc?.invoke()
         savePc = null
         list.removeAllViews()
@@ -252,6 +274,7 @@ class StartActivity : ComponentActivity() {
     }
 
     private fun selectTab(index: Int) {
+        stopVoiceTest()
         tab = index
         render()
         scroll.scrollTo(0, 0)
@@ -518,6 +541,8 @@ class StartActivity : ComponentActivity() {
             addView(toggleRow("Open screen when VR starts", prefs.pcAuto) { prefs.pcAuto = it })
         }
 
+        if (tab == 2) addVoiceSettings(parent)
+
         // 5. Video & Updates
         val updateSummary = when (val u = updateStatus) {
             is GitHubUpdater.Status.Checking -> "Checking GitHub…"
@@ -552,6 +577,166 @@ class StartActivity : ComponentActivity() {
         }
     }
 
+    private fun addVoiceSettings(parent: LinearLayout) {
+        val downloading = VoiceDownloads.progress != null
+        val ready = !downloading && voice.ready
+        val enabled = ready && voice.enabled
+        val toggle = IosSwitch(this).apply {
+            contentDescription = "Enable VYRA Voice"
+            setChecked(enabled)
+            isEnabled = ready
+            onCheckedChange = { checked ->
+                stopVoiceTest()
+                if (checked && !voice.microphoneGranted) {
+                    setChecked(false)
+                    microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    voice.enabled = checked
+                    render()
+                }
+            }
+        }
+        val summary = if (ready) "Ready · Offline" else "Offline voice assistant"
+        categoryCard(parent, "voice", GlassUi.Icon.MIC, TINT_CYAN, "VYRA Voice", summary, toggle) {
+            if (!ready) {
+                val download = VoiceModels.downloadBytes / 1_048_576.0
+                val installed = VoiceModels.installedBytes / 1_048_576.0
+                addView(body("English + বাংলা · %.1f MiB download · %.1f MiB installed".format(download, installed)))
+                if (downloading) {
+                    voiceStatus = body(downloadStatus()).also { addView(it) }
+                    addView(actionPill("Cancel download") {
+                        VoiceDownloads.cancel()
+                        voiceStatus?.text = downloadStatus()
+                    })
+                    voiceHandler.postDelayed(refreshDownload, 250)
+                } else {
+                    VoiceDownloads.error?.let { addView(body(it)) }
+                    addView(body("Download the model, then turn on VYRA Voice to allow microphone access."))
+                    val action = if (VoiceDownloads.error == null) "Download Model" else "Retry download"
+                    addView(actionPill(action) {
+                        voice.enabled = false
+                        VoiceDownloads.start(voice.modelDir)
+                        render()
+                    })
+                }
+                return@categoryCard
+            }
+
+            val languages = VoiceSettings.languages
+            addView(actionPill("Language · ${languages.getValue(voice.language)}") {
+                stopVoiceTest()
+                val options = languages.keys.toList()
+                AlertDialog.Builder(this@StartActivity)
+                    .setTitle("Voice language")
+                    .setSingleChoiceItems(languages.values.toTypedArray(), options.indexOf(voice.language)) { dialog, index ->
+                        voice.language = options[index]
+                        dialog.dismiss()
+                        render()
+                    }
+                    .show()
+            })
+            addView(toggleRow("Continuous conversation", voice.continuous) { voice.continuous = it })
+            addView(body("Tap the mic for one command or the waveform for a conversation. Press Back to stop."))
+            addView(divider())
+            addView(toggleRow("Assistant cursor", prefs.voiceCursor) { prefs.voiceCursor = it })
+            addView(divider())
+            addView(toggleRow("Spoken replies · one command", voice.spoken) { voice.spoken = it })
+            addView(body("Uses an installed offline English voice. Conversations stay silent to prevent echo."))
+            addView(body("Voice stays on your device. Searches send your query to Google or YouTube."))
+            if (enabled) {
+                voiceStatus = body(testMessage).also {
+                    it.visibility = if (testMessage.isBlank()) View.GONE else View.VISIBLE
+                    addView(it)
+                }
+                val testing = testEngine != null
+                addView(actionPill(if (testing) "Stop test" else "Test Voice") {
+                    if (testing) stopVoiceTest() else startVoiceTest()
+                    render()
+                }, params(bottom = 8))
+            }
+            addView(actionPill("Remove Model") {
+                stopVoiceTest()
+                AlertDialog.Builder(this@StartActivity)
+                    .setTitle("Remove voice model?")
+                    .setMessage("Voice will turn off. Download the model again to use voice.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Remove") { _, _ ->
+                        voice.enabled = false
+                        if (!voice.modelDir.deleteRecursively()) {
+                            Toast.makeText(this@StartActivity, "Couldn't remove all model files", Toast.LENGTH_LONG).show()
+                        }
+                        render()
+                    }
+                    .show()
+            })
+        }
+    }
+
+    private fun downloadStatus() = when {
+        VoiceDownloads.cancelling -> "Cancelling…"
+        VoiceDownloads.progress == 100 -> "Verifying model…"
+        else -> "Downloading · ${VoiceDownloads.progress ?: 100}%"
+    }
+
+    private val refreshDownload = object : Runnable {
+        override fun run() {
+            if (VoiceDownloads.progress == null) {
+                render()
+            } else {
+                voiceStatus?.text = downloadStatus()
+                voiceHandler.postDelayed(this, 250)
+            }
+        }
+    }
+
+    private fun startVoiceTest() {
+        if (!voice.enabled || !voice.ready) return
+        val session = ++testSession
+        fun update(message: String, finished: Boolean) {
+            runOnUiThread {
+                if (session != testSession) return@runOnUiThread
+                if (finished) {
+                    stopVoiceTest(message)
+                    render()
+                } else {
+                    testMessage = message
+                    voiceStatus?.text = message
+                }
+            }
+        }
+        testMessage = "Loading model…"
+        testEngine = VoiceEngine(
+            voice.modelDir, voice.language,
+            onState = { state ->
+                val message = when (state) {
+                    "listening" -> "Listening… Say a phrase."
+                    "speech" -> "Hearing speech…"
+                    "recognizing" -> "Recognizing…"
+                    else -> "Loading model…"
+                }
+                update(message, false)
+            },
+            onText = { update(it, true) },
+            onError = { update(it, true) },
+        )
+        voiceHandler.postDelayed(testTimeout, 15_000)
+        testEngine?.start(continuous = false)
+    }
+
+    private val testTimeout = Runnable {
+        stopVoiceTest("Test timed out. Try again.")
+        render()
+    }
+
+    private fun stopVoiceTest(message: String = "") {
+        testMessage = message
+        val engine = testEngine ?: return
+        ++testSession
+        voiceHandler.removeCallbacks(testTimeout)
+        testEngine = null
+        engine.close()
+    }
+
     private fun categoryCard(
         parent: LinearLayout,
         key: String,
@@ -559,11 +744,12 @@ class StartActivity : ComponentActivity() {
         tint: Int,
         title: String,
         subtitle: String,
+        trailing: View? = null,
         buildBody: LinearLayout.() -> Unit,
     ) {
         val category = when (key) {
             "hands" -> 0
-            "apps", "pc" -> 2
+            "apps", "pc", "voice" -> 2
             "room" -> 3
             else -> 4
         }
@@ -584,6 +770,7 @@ class StartActivity : ComponentActivity() {
             textCol.addView(label(title, 15f, 600, TEXT))
             textCol.addView(label(subtitle, 12.5f, 400, TEXT_SUB).apply { setPadding(0, dp(2), 0, 0) })
             header.addView(textCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+            if (trailing != null) header.addView(trailing)
 
             addView(header, params(bottom = 10))
             val bodyCol = LinearLayout(this@StartActivity).apply { orientation = LinearLayout.VERTICAL }

@@ -43,7 +43,7 @@ class WebWindow(
     @Volatile private var virtualDisplay: VirtualDisplay? = null
     @Volatile private var presentation: WebPresentation? = null
     @Volatile private var webView: WebView? = null
-    @Volatile var pageStatus = "Loading YouTube…"
+    @Volatile var pageStatus = "Loading $title…"
         private set
     @Volatile private var canGoBackCached = false
     var onChanged: (() -> Unit)? = null
@@ -78,7 +78,7 @@ class WebWindow(
             val pres = WebPresentation(activity, vd.display)
             presentation = pres
             pres.show()
-            Log.i("VYRA", "WebWindow started: ${pixelW}x${pixelH} url=$startUrl")
+            Log.i("VYRA", "WebWindow started: ${pixelW}x${pixelH}")
         } catch (e: Exception) {
             Log.e("VYRA", "WebWindow start failed", e)
             pageStatus = "Web error: ${e.message ?: e.javaClass.simpleName}"
@@ -201,6 +201,10 @@ class WebWindow(
         size = (widthM / (pixelW * METERS_PER_PX)).coerceIn(0.6f, 2.6f)
     }
 
+    fun navigate(url: String) {
+        activity.runOnUiThread { if (!closed) webView?.loadUrl(url) }
+    }
+
     fun goBack(): Boolean {
         if (!canGoBackCached) return false
         activity.runOnUiThread {
@@ -213,6 +217,37 @@ class WebWindow(
 
     fun reload() {
         activity.runOnUiThread { webView?.reload() }
+    }
+
+    fun scrollPage(direction: Int) {
+        activity.runOnUiThread {
+            val wv = webView ?: return@runOnUiThread
+            val delta = direction * 420
+            if (wv.canScrollVertically(direction)) wv.scrollBy(0, delta)
+            else wv.evaluateJavascript("window.scrollBy({top:$delta,behavior:'smooth'})", null)
+        }
+    }
+
+    fun mediaControl(play: Boolean) {
+        val js = "(function(){var v=document.querySelector('video');if(!v)return;if($play)v.play();else v.pause();})()"
+        activity.runOnUiThread { if (!closed) webView?.evaluateJavascript(js, null) }
+    }
+
+    fun openResult(index: Int) {
+        if (index !in 1..9) return
+        val js = JS_OPEN_RESULT.replace("INDEX", (index - 1).toString())
+        activity.runOnUiThread { if (!closed) webView?.evaluateJavascript(js, null) }
+    }
+
+    fun showNumberMarkers(show: Boolean) {
+        val js = if (show) JS_SHOW_NUMBERS else JS_HIDE_NUMBERS
+        activity.runOnUiThread { if (!closed) webView?.evaluateJavascript(js, null) }
+    }
+
+    fun clickNumberedMarker(number: Int) {
+        if (number !in 1..9) return
+        val js = JS_CLICK_NUMBER.replace("INDEX", (number - 1).toString())
+        activity.runOnUiThread { if (!closed) webView?.evaluateJavascript(js, null) }
     }
 
     fun setActive(on: Boolean) {
@@ -342,5 +377,13 @@ class WebWindow(
             "(function(){${ACTIVE_JS}if(!e)return;var old=e.value;var ok=document.execCommand('delete',false,null);if(old===undefined||(ok&&e.value!==old))return;var p=e.tagName=='TEXTAREA'?HTMLTextAreaElement:HTMLInputElement;var d=Object.getOwnPropertyDescriptor(p.prototype,'value');if(d&&d.set&&old.length>0){d.set.call(e,old.slice(0,-1));e.dispatchEvent(new Event('input',{bubbles:true}));}})()"
         private const val JS_ENTER =
             "(function(){${ACTIVE_JS}if(!e)return;var o={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};var go=e.dispatchEvent(new KeyboardEvent('keydown',o));e.dispatchEvent(new KeyboardEvent('keyup',o));if(!go)return;if(e.isContentEditable||(e.tagName=='TEXTAREA'&&!(e.form&&e.name=='q')))document.execCommand('insertText',false,'\\n');else if(e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}})()"
+        private const val JS_OPEN_RESULT =
+            "(function(){var seen=new Set();var items=[];var els=document.querySelectorAll('ytm-video-with-context-renderer a[href*=\"/watch\"],ytm-compact-video-renderer a[href*=\"/watch\"],ytd-video-renderer a#video-title,a[href*=\"/watch?v=\"],#search a[href]');for(var i=0;i<els.length;i++){var a=els[i],r=a.getBoundingClientRect(),h=a.href||'';if(!h||seen.has(h)||r.width<24||r.height<20)continue;seen.add(h);items.push(a);if(items.length>=9)break;}var t=items[INDEX];if(t){t.scrollIntoView({block:'center'});t.click();}})()"
+        private const val JS_SHOW_NUMBERS =
+            "(function(){var old=document.getElementById('vyra-num-badges');if(old)old.remove();var box=document.createElement('div');box.id='vyra-num-badges';box.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;';var list=[];var els=document.querySelectorAll('a[href],button,input:not([type=hidden]),[role=button]');for(var i=0;i<els.length&&list.length<9;i++){var el=els[i],r=el.getBoundingClientRect();if(r.width<16||r.height<16||r.bottom<0||r.top>window.innerHeight)continue;list.push(el);var b=document.createElement('span');b.textContent=String(list.length);b.style.cssText='position:fixed;left:'+Math.max(4,r.left)+'px;top:'+Math.max(4,r.top)+'px;background:rgba(16,132,255,0.92);color:#fff;font:bold 13px/18px sans-serif;padding:1px 6px;border-radius:9px;box-shadow:0 1px 4px rgba(0,0,0,0.45);';box.appendChild(b);}window.__vyraNumTargets=list;document.body.appendChild(box);})()"
+        private const val JS_HIDE_NUMBERS =
+            "(function(){var old=document.getElementById('vyra-num-badges');if(old)old.remove();window.__vyraNumTargets=[];})()"
+        private const val JS_CLICK_NUMBER =
+            "(function(){var t=(window.__vyraNumTargets||[])[INDEX];if(t){t.scrollIntoView({block:'center'});t.focus&&t.focus();t.click();}var old=document.getElementById('vyra-num-badges');if(old)old.remove();window.__vyraNumTargets=[];})()"
     }
 }

@@ -463,6 +463,7 @@ object GitHubUpdater {
             val cv = c.getOrElse(i) { 0 }
             if (rv != cv) return rv > cv
         }
-        return false
+        // A stable release should also reach testers on the same numbered preview.
+        return currentVersion.endsWith("-preview") && '-' !in remoteTag
     }
 }

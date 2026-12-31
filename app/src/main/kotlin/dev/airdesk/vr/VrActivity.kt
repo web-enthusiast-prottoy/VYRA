@@ -8,6 +8,8 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.opengl.GLES30.*
@@ -66,6 +68,8 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     private lateinit var camera: CameraFeed
     private lateinit var audio: AudioManager
     private lateinit var worldAudio: WorldAudio
+    private lateinit var voice: VrVoice
+    private var voiceDuckFocus: AudioFocusRequest? = null
     private lateinit var room: Room
     private var roomOpened = false
     private var motion = 0f
@@ -140,6 +144,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         head = HeadTracker(this)
         audio = getSystemService(AudioManager::class.java)
         worldAudio = WorldAudio()
+        voice = VrVoice(this, ::post, ::setVoiceDuck)
         volumeControlStream = AudioManager.STREAM_MUSIC
         shell = ShellClient(this,
             onReady = { post { it.onShellReady() } },
@@ -194,7 +199,8 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (scene == null) exit() else post { it.onBack() }
+                if (voice.active) voice.stop("Voice off")
+                else if (scene == null) exit() else post { it.onBack() }
             }
         })
         io.execute {
@@ -212,6 +218,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         head.start()
         thermal.start()
         view.onResume()
+        voice.resume()
         applyCamera()
         post { s -> s.openWindows().forEach { w -> shell.call { it.setSurface(w.displayId, w.surface) } } }
         post { it.centerLauncher(); it.onPcResume() }
@@ -219,6 +226,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
 
     override fun onPause() {
         started = false
+        voice.pause()
         worldAudio.onPause()
         flashlightResult(false, null)
         main.removeCallbacks(retryCamera)
@@ -240,6 +248,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     }
 
     override fun onDestroy() {
+        setVoiceDuck(false)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         visual.close()
         camera.close()
@@ -253,6 +262,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideBars()
+        else if (::voice.isInitialized && voice.active) voice.stop()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -297,6 +307,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         level = next
         when (next) {
             ThermalGuard.Level.HOT -> {
+                if (voice.active) voice.stop()
                 post { it.toast("Phone is warm: camera paused") }
                 applyCamera()
             }
@@ -469,7 +480,41 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         if (window.displayId >= 0) runCatching { io.execute { shell.call { it.releaseDisplay(window.displayId) } } }
     }
 
-    override fun openYouTube(): WebWindow = WebWindow(this, WebWindow.YOUTUBE_URL, "YouTube")
+    override fun openWeb(url: String, title: String): WebWindow = WebWindow(this, url, title)
+
+    override fun stopVoice() = runOnUiThread {
+        if (voice.active) voice.stop("Voice off")
+    }
+
+    private fun setVoiceDuck(duck: Boolean) {
+        if (::worldAudio.isInitialized) worldAudio.setDucked(duck)
+        if (!::audio.isInitialized) return
+        if (duck) {
+            if (voiceDuckFocus != null) return
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener {}
+                .build()
+            if (audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                voiceDuckFocus = req
+            }
+        } else {
+            voiceDuckFocus?.let { runCatching { audio.abandonAudioFocusRequest(it) } }
+            voiceDuckFocus = null
+        }
+    }
+
+    override fun startVoice(continuous: Boolean) = runOnUiThread {
+        if (voice.active || !started || !hasWindowFocus()) return@runOnUiThread
+        if (level == ThermalGuard.Level.HOT || level == ThermalGuard.Level.CRITICAL) {
+            post { it.toast("Let the phone cool before using Voice") }
+        } else voice.start(continuous)
+    }
 
     override fun openMovieWindow(uri: Uri, title: String): MovieWindow = MovieWindow(this, uri, title)
 
@@ -684,6 +729,12 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         val down = e.action == KeyEvent.ACTION_DOWN
         val gamepad = e.isFromSource(InputDevice.SOURCE_GAMEPAD)
         when (e.keyCode) {
+            KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_BUTTON_X -> {
+                if (!voice.active && !voice.available) return super.dispatchKeyEvent(e)
+                if (down && e.repeatCount == 0) {
+                    if (voice.active) stopVoice() else startVoice(false)
+                }
+            }
             KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_HEADSETHOOK -> {
                 if (!stereo && e.keyCode == KeyEvent.KEYCODE_VOLUME_UP) return super.dispatchKeyEvent(e)
                 if (e.repeatCount == 0) post { if (down) it.press() else it.release() }
@@ -692,7 +743,9 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
                 if (!stereo && e.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return super.dispatchKeyEvent(e)
                 if (down && e.repeatCount == 0) post { it.onHome() }
             }
-            KeyEvent.KEYCODE_BUTTON_B -> if (down && e.repeatCount == 0) post { it.onBack() }
+            KeyEvent.KEYCODE_BUTTON_B -> if (down && e.repeatCount == 0) {
+                if (voice.active) voice.stop("Voice off") else post { it.onBack() }
+            }
             KeyEvent.KEYCODE_BACK -> return super.dispatchKeyEvent(e)
             else -> {
                 if (gamepad || e.isSystem) return super.dispatchKeyEvent(e)
@@ -738,7 +791,12 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         }
         lensProgram = Program(Shaders.LENS_V, Shaders.LENS_F)
         scene = Scene(this, prefs, shell, thermal, room, this).also { if (apps.isNotEmpty()) it.setApps(apps) }
-        runOnUiThread(::applyCamera)
+        runOnUiThread {
+            // A recreated scene cannot retain a capture target or the old mic indicator.
+            if (voice.active) voice.stop()
+            voice.syncControls()
+            applyCamera()
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {

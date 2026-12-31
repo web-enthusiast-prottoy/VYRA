@@ -16,7 +16,7 @@ class Tex(val id: Int, val width: Int, val height: Int)
 enum class Glyph {
     APPS, ENVIRONMENT, SETTINGS, EXIT, CLOSE, BACK, ROTATE, MINUS, PLUS,
     NEAR, FAR, CORNER, CINEMA, ARRANGE, RECENTER, IMMERSE, SCREEN, CHECK, PLAY, FLIP, KEYBOARD, VOLUME, MUTE, STAR, SEARCH,
-    HAND, BATTERY, TEMPERATURE, MORE, COLLAPSE, TILT
+    HAND, BATTERY, TEMPERATURE, MORE, COLLAPSE, TILT, MIC, WAVE, STOP
 }
 
 /** Renders text and vector glyphs into cached OpenGL textures. */
@@ -62,6 +62,18 @@ class TextPainter(context: Context) {
         }
         val fill = Paint(line).apply { style = Paint.Style.FILL }
         when (glyph) {
+            Glyph.MIC -> {
+                c.drawRoundRect(34f, 9f, 62f, 57f, 14f, 14f, line)
+                c.drawArc(19f, 16f, 77f, 74f, 0f, 180f, false, line)
+                c.drawLine(48f, 74f, 48f, 87f, line)
+            }
+            Glyph.WAVE -> {
+                for ((i, h) in listOf(8, 23, 36, 19, 10).withIndex()) {
+                    val x = 12f + 18f * i
+                    c.drawLine(x, 48f - h, x, 48f + h, line)
+                }
+            }
+            Glyph.STOP -> c.drawRoundRect(19f, 19f, 77f, 77f, 12f, 12f, fill)
             Glyph.MORE -> for (i in 0..2) c.drawCircle(21f + i * 27, 48f, 7.5f, fill)
             Glyph.COLLAPSE -> c.drawPath(Path().apply {
                 moveTo(19f, 61f); lineTo(48f, 32f); lineTo(77f, 61f)
