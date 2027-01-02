@@ -144,7 +144,9 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         head = HeadTracker(this)
         audio = getSystemService(AudioManager::class.java)
         worldAudio = WorldAudio()
-        voice = VrVoice(this, ::post, ::setVoiceDuck)
+        voice = VrVoice(this, ::post, ::setVoiceDuck) {
+            started && scene != null && hasWindowFocus() && level < ThermalGuard.Level.HOT
+        }
         volumeControlStream = AudioManager.STREAM_MUSIC
         shell = ShellClient(this,
             onReady = { post { it.onShellReady() } },
@@ -262,7 +264,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideBars()
-        else if (::voice.isInitialized && voice.active) voice.stop()
+        if (::voice.isInitialized && started) voice.syncControls()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -312,6 +314,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
                 applyCamera()
             }
             ThermalGuard.Level.CRITICAL -> {
+                if (voice.active) voice.stop()
                 Toast.makeText(this, "VR closed to cool the phone down.", Toast.LENGTH_LONG).show()
                 finish()
             }
@@ -349,7 +352,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         pinchDetector.setThreshold(prefs.pinchPct / 100f)
         pinchDetector.calibrate(scene?.isCalibratingPinch ?: false) { pct ->
             prefs.pinchPct = pct
-            pinchDetector.setThreshold(pct / 100f)
+            pinchDetector.setThreshold(prefs.pinchPct / 100f)
         }
         if (!allowed) {
             flashlightResult(false, null)
@@ -432,8 +435,9 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     private val pinchSink = object : PinchDetector.Sink {
         override fun onObservation(tips: FloatArray, closeness: Float, depth: Float, palm: Float, press: Boolean) {
             val closingNow = pinchDetector.closing
+            val reliable = pinchDetector.motionReliable
             post {
-                it.handAt(tips, closeness, depth, palm, closingNow)
+                it.handAt(tips, closeness, depth, palm, closingNow, reliable)
                 if (press && !touching) it.handPress()
             }
         }
@@ -509,8 +513,10 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         }
     }
 
+    override fun armVoice() = runOnUiThread { voice.arm() }
+
     override fun startVoice(continuous: Boolean) = runOnUiThread {
-        if (voice.active || !started || !hasWindowFocus()) return@runOnUiThread
+        if (voice.listening || !started || !hasWindowFocus()) return@runOnUiThread
         if (level == ThermalGuard.Level.HOT || level == ThermalGuard.Level.CRITICAL) {
             post { it.toast("Let the phone cool before using Voice") }
         } else voice.start(continuous)
@@ -699,7 +705,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
                 }
                 MotionEvent.ACTION_UP -> {
                     touchX = x; touchY = y
-                    aim(s); s.release(); touching = false; hovering = false; looking = false
+                    aim(s); s.finishTouch(); touching = false; hovering = false; looking = false
                 }
             }
         }
@@ -732,7 +738,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
             KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_BUTTON_X -> {
                 if (!voice.active && !voice.available) return super.dispatchKeyEvent(e)
                 if (down && e.repeatCount == 0) {
-                    if (voice.active) stopVoice() else startVoice(false)
+                    if (voice.listening) stopVoice() else startVoice(false)
                 }
             }
             KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_HEADSETHOOK -> {
@@ -793,8 +799,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         scene = Scene(this, prefs, shell, thermal, room, this).also { if (apps.isNotEmpty()) it.setApps(apps) }
         runOnUiThread {
             // A recreated scene cannot retain a capture target or the old mic indicator.
-            if (voice.active) voice.stop()
-            voice.syncControls()
+            voice.sceneChanged()
             applyCamera()
         }
     }
@@ -939,6 +944,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         else aim(s)
         s.pointWithHand(headM, dt, stereo, touching || hovering)
         s.updateLightState(camera.ambientLuma, (room.active || useCamera) && level < ThermalGuard.Level.HOT, flashlight)
+        s.voiceInputLevel = voice.inputLevel
         s.update(dt)
         if (stereo) drawStereo(s) else drawMono(s)
         recordDemo(s, dt)

@@ -102,21 +102,27 @@ impl Engine {
         }
     }
 
-    pub fn finish(&mut self) -> Result<String, String> {
+    pub fn reset(&mut self) {
+        self.audio.clear();
+        self.lead_in.clear();
+        self.vad_state = VadState::new();
+        self.voiced = 0;
+        self.quiet = 0;
+    }
+
+    pub fn finish(&mut self, wake: bool) -> Result<String, String> {
         if self.audio.is_empty() {
             return Ok(String::new());
         }
         let audio = std::mem::take(&mut self.audio);
         let speech_end = audio.len() - self.quiet * FRAME;
-        self.vad_state = VadState::new();
-        self.voiced = 0;
-        self.quiet = 0;
+        self.reset();
 
         let mut lang = if let Some(lid) = &self.lid {
             let (guess, confidence) = lid
                 .detect(&audio[..speech_end], &["en", "bn"])
                 .ok_or("Language identification failed")?;
-            if speech_end < 2 * tinyasr::SAMPLE_RATE as usize && confidence < 0.65 {
+            if !wake && speech_end < 2 * tinyasr::SAMPLE_RATE as usize && confidence < 0.65 {
                 self.previous.clone().unwrap_or(guess)
             } else {
                 guess
@@ -126,25 +132,28 @@ impl Engine {
         } else {
             "en".into()
         };
-        let mut text = self.transcribe(&audio, &lang)?;
+        let mut text = self.transcribe(&audio, &lang, wake)?;
         if text.is_empty() && self.lid.is_some() {
             lang = if lang == "en" { "bn" } else { "en" }.into();
-            text = self.transcribe(&audio, &lang)?;
+            text = self.transcribe(&audio, &lang, wake)?;
         }
-        if !text.is_empty() {
+        if !wake && !text.is_empty() {
             self.previous = Some(lang);
         }
         Ok(text)
     }
 
-    fn transcribe(&self, audio: &[f32], lang: &str) -> Result<String, String> {
+    fn transcribe(&self, audio: &[f32], lang: &str, wake: bool) -> Result<String, String> {
         let model = if lang == "bn" { &self.bn } else { &self.en };
         let mut asr = Transcription::new(model.as_ref().ok_or("Missing voice model")?, lang, 4)?;
         asr.set_context_phrases(
-            if lang == "bn" {
-                &["ইউটিউব", "ক্রোম", "উইন্ডো", "সিনেমা"]
-            } else {
-                &["YouTube", "Chrome", "window", "cinema"]
+            match (lang, wake) {
+                ("bn", true) => &["হেই ভাইরা", "হে ভিরা", "ইউটিউব", "ক্রোম", "উইন্ডো", "সিনেমা"],
+                ("bn", false) => &["ইউটিউব", "ক্রোম", "উইন্ডো", "সিনেমা"],
+                (_, true) => &[
+                    "Hey Vyra", "Hey Vira", "YouTube", "Chrome", "window", "cinema",
+                ],
+                (_, false) => &["YouTube", "Chrome", "window", "cinema"],
             },
             1.5,
         );

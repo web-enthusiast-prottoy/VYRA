@@ -12,15 +12,17 @@ import kotlin.math.hypot
 
 /** Optional offline device check. Supply a 320x240 I420 fixture in the debug app's cache. */
 class TrackingSmoke : Instrumentation() {
+    private var tutorialOnly = false
     private var gesturesOnly = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        tutorialOnly = arguments?.getString("tutorialOnly") == "true"
         gesturesOnly = arguments?.getString("gesturesOnly") == "true"
         start()
     }
 
     override fun onStart() {
-        val result = runCatching { if (gesturesOnly) verifyWindows() else verify() + "\n" + verifyGestures() }
+        val result = runCatching { if (gesturesOnly) verifyWindows() else if (tutorialOnly) verifyGestures() else verify() + "\n" + verifyGestures() }
         val output = result.getOrElse { it.stackTraceToString() }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
             Bundle().apply { putString("stream", "\n$output\n") })

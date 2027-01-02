@@ -11,3 +11,8 @@ Third-party asset attributions:
 - Hand Landmarker model (app/src/main/assets/hand_landmarker.task):
   Google MediaPipe Hand Landmarker (Apache License 2.0).
 - OpenCV Android 4.12.0 (Apache License 2.0) for visual motion estimation.
+- Microsoft ONNX Runtime Android 1.22.0 (MIT License).
+  See app/src/main/assets/ONNX-Runtime-LICENSE.txt.
+- Optional KittenML KittenTTS 2 Nano English voice, style vectors and pronunciation data
+  (downloaded separately, Apache License 2.0).
+  https://huggingface.co/KittenML/kitten-tts-2-nano/tree/0843ae614780b04e4260c91b601e374c4b81250d

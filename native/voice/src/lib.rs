@@ -3,7 +3,7 @@ mod engine;
 use engine::{Engine, FRAME};
 use jni::JNIEnv;
 use jni::objects::{JObject, JShortArray, JString};
-use jni::sys::{jint, jstring};
+use jni::sys::{jboolean, jint, jstring};
 use std::cell::RefCell;
 use std::path::Path;
 use std::ptr;
@@ -61,10 +61,17 @@ pub extern "system" fn Java_dev_airdesk_vr_VoiceNative_feed(
 pub extern "system" fn Java_dev_airdesk_vr_VoiceNative_finish(
     mut env: JNIEnv,
     _: JObject,
+    wake: jboolean,
 ) -> jstring {
-    let text = with_engine(Engine::finish)
+    let text = with_engine(|engine| engine.finish(wake != 0))
         .and_then(|text| env.new_string(text).map_err(|e| e.to_string()));
     result(&mut env, text.map(JString::into_raw), ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_airdesk_vr_VoiceNative_reset(mut env: JNIEnv, _: JObject) {
+    let reset = with_engine(|engine| Ok(engine.reset()));
+    result(&mut env, reset, ());
 }
 
 #[unsafe(no_mangle)]

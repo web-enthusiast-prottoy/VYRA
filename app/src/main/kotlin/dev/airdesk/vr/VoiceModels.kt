@@ -15,7 +15,13 @@ internal object VoiceModels {
     private const val BASE = "https://raw.githubusercontent.com/dkaraush/tinyasr/" +
         "c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/"
 
-    internal data class Model(val name: String, val compressed: Long, val size: Long, val sha256: String)
+    internal data class Model(
+        val name: String,
+        val compressed: Long,
+        val size: Long,
+        val sha256: String,
+        val gzip: Boolean = true,
+    )
 
     private val models = listOf(
         Model("bn.tzf", 35_834_382, 40_115_488, "4ffebaba81f6b29ea4a17e36c7027469b582ef53bd813c640176db3418bb8d04"),
@@ -26,7 +32,7 @@ internal object VoiceModels {
     val downloadBytes = models.sumOf { it.compressed }
     val installedBytes = models.sumOf { it.size }
 
-    fun installed(dir: File) = models.all { model ->
+    fun installed(dir: File, bundle: List<Model> = models) = bundle.all { model ->
         val file = File(dir, model.name)
         file.isFile && file.length() == model.size
     }
@@ -63,8 +69,10 @@ internal object VoiceModels {
         }
     }
 
-    private fun openModel(name: String): InputStream =
-        URL("$BASE$name.gz").openConnection().apply {
+    private fun openModel(name: String) = openUrl("$BASE$name.gz")
+
+    fun openUrl(url: String): InputStream =
+        URL(url).openConnection().apply {
             connectTimeout = 15_000
             readTimeout = 15_000
             setRequestProperty("Accept-Encoding", "identity")
@@ -89,11 +97,12 @@ internal object VoiceModels {
         }
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
-        GZIPInputStream(input, 64 * 1024).use { gzip ->
+        val stream = if (model.gzip) GZIPInputStream(input, 64 * 1024) else input
+        stream.use { data ->
             file.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
-                    val bytes = gzip.read(buffer)
+                    val bytes = data.read(buffer)
                     if (bytes < 0) break
                     written += bytes
                     if (written > model.size) throw IOException("Unexpected model size")
@@ -109,8 +118,11 @@ internal object VoiceModels {
     }
 }
 
-/** One process-wide download survives a configuration change without retaining the activity. */
-internal object VoiceDownloads {
+/** A process-wide download survives configuration changes without retaining an activity. */
+internal open class VoiceDownloader(
+    private val installed: (File) -> Boolean,
+    private val install: (File, () -> Boolean, (Int) -> Unit) -> Unit,
+) {
     @Volatile var progress: Int? = null
         private set
     @Volatile var error: String? = null
@@ -120,13 +132,13 @@ internal object VoiceDownloads {
 
     @Synchronized
     fun start(dir: File) {
-        if (progress != null || VoiceModels.installed(dir)) return
+        if (progress != null || installed(dir)) return
         cancelling = false
         error = null
         progress = 0
         thread(name = "VoiceModelDownload") {
             try {
-                VoiceModels.install(dir, cancelled = { cancelling }) { percent ->
+                install(dir, { cancelling }) { percent ->
                     if (progress != percent) progress = percent
                 }
             } catch (_: CancellationException) {
@@ -145,3 +157,8 @@ internal object VoiceDownloads {
         }
     }
 }
+
+internal object VoiceDownloads : VoiceDownloader(
+    { VoiceModels.installed(it) },
+    { dir, cancelled, progress -> VoiceModels.install(dir, cancelled = cancelled, progress = progress) },
+)

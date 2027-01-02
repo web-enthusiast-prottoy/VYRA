@@ -32,12 +32,14 @@ class PinchDetectorTest : PinchDetector.Sink {
         assertEquals("", events)
         sample(0.48f)
         sample(0.15f)
+        assertEquals("", events)
+        sample(0.065f)
         assertEquals("D", events)
         sample(0.86f)
         assertEquals("DU", events)
     }
 
-    @Test fun defaultTenPercentPinchWaitsForTightContact() {
+    @Test fun defaultPinchWaitsForTightContact() {
         sample(0.85f)
         repeat(3) { sample(0.18f) }
         assertEquals("", events)
@@ -55,10 +57,12 @@ class PinchDetectorTest : PinchDetector.Sink {
         repeat(3) { sample(0.61f, 0.12f) }
         assertEquals("", events)
         repeat(3) { sample(0.16f, 0.42f) }
+        assertEquals("", events)
+        repeat(3) { sample(0.11f, 0.25f) }
         assertEquals("D", events)
-        sample(0.53f)
-        sample(0.39f)
-        sample(0.50f)
+        sample(0.22f)
+        sample(0.16f)
+        sample(0.22f)
         assertEquals("D", events)
         sample(0.53f)
         assertEquals("DU", events)
@@ -67,9 +71,9 @@ class PinchDetectorTest : PinchDetector.Sink {
     @Test fun lossIsTimedAndDoesNotClickOrRepeatCancellation() {
         detector.setThreshold(0.33f)
         repeat(4) { sample(0.85f) }
-        repeat(2) { sample(0.2f) }
+        repeat(2) { sample(0.10f) }
         repeat(30) { detector.lost(now + it) }
-        sample(0.25f, dt = 150)
+        sample(0.14f, dt = 150)
         detector.expire(now + 259)
         assertEquals("D", events)
         detector.expire(now + 260)
@@ -83,11 +87,11 @@ class PinchDetectorTest : PinchDetector.Sink {
         repeat(4) { sample(0.85f) }
         sample(0.12f)
         sample(Float.NaN)
-        sample(0.2f)
+        sample(0.11f)
         detector.lost(now + 10)
-        sample(0.19f)
+        sample(0.11f)
         assertEquals("", events)
-        sample(0.2f)
+        sample(0.11f)
         detector.reset()
         assertEquals("DCL", events)
     }
@@ -119,12 +123,12 @@ class PinchDetectorTest : PinchDetector.Sink {
         detector.setThreshold(0.10f)
         detector.calibrate(true) {}
         repeat(4) { sample(0.85f) }
-        repeat(2) { sample(0.20f, 0.40f) }
+        repeat(2) { sample(0.12f, 0.20f) }
         sample(0.85f)
         assertEquals("DU", events)
-        assertTrue(detector.closeThreshold > 0.24f)
+        assertEquals(.14f, detector.closeThreshold, .0001f)
         detector.calibrate(false) {}
-        repeat(2) { sample(0.20f, 0.40f) }
+        repeat(2) { sample(0.12f, 0.20f) }
         assertEquals("DUD", events)
     }
 
@@ -137,12 +141,25 @@ class PinchDetectorTest : PinchDetector.Sink {
         assertTrue(saved.isEmpty())
         repeat(4) {
             repeat(4) { sample(0.9f) }
-            sample(0.19f)
-            sample(0.20f)
+            sample(0.08f)
+            sample(0.08f)
             sample(0.91f)
         }
-        assertEquals(listOf(29, 29, 29), saved)
-        assertEquals(0.29f, detector.closeThreshold, 0.0001f)
+        assertEquals(listOf(11, 11, 11), saved)
+        assertEquals(0.11f, detector.closeThreshold, 0.0001f)
+    }
+
+    @Test fun oldWideCalibrationAndOneLooseFrameCannotClick() {
+        detector.setThreshold(.45f)
+        repeat(4) { sample(.75f) }
+        repeat(6) { sample(.16f) }
+        sample(.12f)
+        sample(.50f)
+        assertEquals("", events)
+        repeat(2) { sample(.07f) }
+        detector.holding = true
+        sample(.49f)
+        assertEquals("DU", events)
     }
 
     @Test fun smallReleaseSupportsRapidSuccessiveTaps() {

@@ -64,7 +64,7 @@ class AppWindow(val app: AppEntry, startWide: Boolean, private val shell: ShellC
     private var deadZone = 26f
 
     override fun touchDown(u: Float, v: Float, hand: Boolean) {
-        deadZone = if (hand) 44f else 26f
+        deadZone = if (hand) 12f else 26f
         downTime = SystemClock.uptimeMillis()
         startX = u * pixelW
         startY = v * pixelH
@@ -89,7 +89,11 @@ class AppWindow(val app: AppEntry, startWide: Boolean, private val shell: ShellC
         dragging = false
     }
 
-    override fun touchUp() = if (dragging) send(MotionEvent.ACTION_UP, lastX, lastY) else send(MotionEvent.ACTION_UP, startX, startY)
+    override fun touchUp(allowTap: Boolean) {
+        if (dragging) send(MotionEvent.ACTION_UP, lastX, lastY)
+        else if (allowTap) send(MotionEvent.ACTION_UP, startX, startY)
+        else touchCancel()
+    }
 
     private fun send(action: Int, x: Float, y: Float) {
         shell.call { it.touch(displayId, action, x.coerceIn(0f, pixelW - 1f), y.coerceIn(0f, pixelH - 1f), downTime) }

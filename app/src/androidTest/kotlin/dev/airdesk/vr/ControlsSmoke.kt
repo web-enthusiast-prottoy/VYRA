@@ -78,7 +78,7 @@ fun TrackingSmoke.verifyWindows(): String {
     Thread.sleep(400)
     gl {
         click("Decrease Pitch")
-        check(w.panel.rollTrim==3 && w.panel.pitchTrim == -3)
+        check(w.panel.rollTrim==2 && w.panel.pitchTrim == -2)
         mark("tilt")
     }
     Thread.sleep(1300)
@@ -92,9 +92,43 @@ fun TrackingSmoke.verifyWindows(): String {
     gl {
         val head = FloatArray(16).apply { Matrix.setIdentityM(this,0) }
         scene.pointWithHand(head,.033f,false,false)
-        val grip = w.panel.elements.first {it.grab}
-        val y = grip.y / 2f
-        val x = grip.x / 2f
+        // Use actual panel transforms. A scaled, tilted or repositioned window is not at z=-2.
+        fun handTarget(p: Panel, e: Element): Pair<Float, Float> {
+            aim(p, e)
+            val ray = field(scene, "ray") as FloatArray
+            return ray[0] / -ray[2] to ray[1] / -ray[2]
+        }
+        val (cx, cy) = handTarget(w.panel, w.panel.elements.first { it.window === w })
+        fun stroke(dy: Float, reliable: Boolean = true) {
+            scene.handAt(FloatArray(10) { if (it % 2 == 0) cx else cy + dy }, .95f, .4f, reliableMotion = reliable)
+        }
+        fun beginStroke() {
+            repeat(8) {
+                stroke(0f)
+                scene.pointWithHand(head, .033f, false, false)
+                scene.update(.033f)
+            }
+            // The mock clock has no virtual display to produce its first video frame.
+            w.panel.elements.first { it.window === w }.alpha = 1f
+            scene.handPress()
+            check((field(w, "downTime") as Long) > 0L) { "App content missed" }
+        }
+        beginStroke()
+        stroke(.11f) // Entire swipe and release between two GL frames.
+        scene.handRelease()
+        check(field(w, "dragging") == true) { "Fast stroke became a tap" }
+        check((field(w, "lastY") as Float) < (field(w, "startY") as Float) - 12f)
+        scene.handGone()
+        beginStroke()
+        stroke(.006f)
+        stroke(.13f, reliable = false)
+        repeat(4) { scene.pointWithHand(head,.033f,false,false); scene.update(.033f) }
+        scene.handRelease()
+        check(field(w, "dragging") == false) { "Opening fingers dragged the window content" }
+        scene.handGone()
+        mark("fast swipe and steady tap")
+        val grip = w.panel.elements.first { it.grab }
+        val (x, y) = handTarget(w.panel, grip)
         val start = w.panel.targetPos[0]
         fun hand(dx:Float) {
             scene.handAt(FloatArray(10){if(it%2==0) x+dx else y},.9f,.4f)
@@ -116,7 +150,73 @@ fun TrackingSmoke.verifyWindows(): String {
         check(home.visible && !wrist.visible && home.elements.count { it.page == 0 && it.onClick != null } == 13)
         check(scene.openWindows().contains(w))
         mark("full grid")
+
+        val tabs = field(scene, "tabs") as Panel
+        val status = field(scene, "status") as Panel
+        val launcherGrip = tabs.elements.single { it.grab }
+        val page = field(scene, "page")
+        val initial = home.pos.copyOf()
+        aim(tabs, launcherGrip)
+        val ray = (field(scene, "ray") as FloatArray).copyOf()
+        check(scene.press()) { "Missed launcher grip" }
+        scene.update(.033f)
+        check(home.pos.indices.all { kotlin.math.abs(home.pos[it] - initial[it]) < .001f })
+        val n = Matrix.length(ray[0] + .3f, ray[1], ray[2])
+        scene.setRay((ray[0] + .3f) / n, ray[1] / n, ray[2] / n, true)
+        repeat(12) { scene.update(.033f) }
+        scene.release()
+        check(home.pos[0] > initial[0] + .15f) { "Launcher did not move" }
+        check(field(scene, "page") == page) { "Dragging the launcher changed pages" }
+        for (i in 0..2) {
+            val up = home.matrix[4 + i]
+            check(kotlin.math.abs(tabs.pos[i] - home.pos[i] + .86f * up) < .001f)
+            check(kotlin.math.abs(status.pos[i] - home.pos[i] - .84f * up) < .001f)
+        }
+        val moved = home.pos.copyOf()
+        scene.onHome()
+        scene.update(.033f)
+        scene.onHome()
+        repeat(12) { scene.update(.033f) }
+        check(home.pos.contentEquals(moved)) { "Reopening moved the launcher" }
+        scene.recentered()
+        scene.update(.033f)
+        check(kotlin.math.abs(home.pos[0] - initial[0]) < .001f)
+        check(home.dist == 2f)
+
+        aim(tabs, launcherGrip)
+        val gripRay = (field(scene, "ray") as FloatArray).copyOf()
+        val gripX = gripRay[0] / -gripRay[2]
+        val gripY = gripRay[1] / -gripRay[2]
+        fun pinchLauncher(dx: Float) {
+            scene.handAt(FloatArray(10) { if (it % 2 == 0) gripX + dx else gripY }, .9f, .4f)
+            scene.pointWithHand(head, .033f, false, false)
+            scene.update(.033f)
+        }
+        repeat(10) { pinchLauncher(0f) }
+        scene.handPress()
+        repeat(12) { pinchLauncher(-it * .02f) }
+        scene.handRelease()
+        scene.handGone()
+        check(home.pos[0] < initial[0] - .15f) { "Pinch failed to move the launcher" }
+        check(field(scene, "page") == page)
+        mark("launcher grip")
+        if ((field(scene, "pageCount") as Int) > 1) {
+            val icon = home.elements.first { it.page == 0 && it.onClick != null }
+            val (ix, iy) = handTarget(home, icon)
+            fun across(dx: Float) = scene.handAt(FloatArray(10) { if (it % 2 == 0) ix + dx else iy }, .95f, .4f)
+            repeat(8) {
+                across(0f)
+                scene.pointWithHand(head, .033f, false, false)
+                scene.update(.033f)
+            }
+            scene.handPress()
+            across(-.18f)
+            scene.handRelease()
+            check(field(scene, "page") == 1 && home.visible) { "Fast launcher swipe opened an app" }
+            scene.handGone()
+            mark("fast launcher swipe")
+        }
     }
     Thread.sleep(1000)
-    return "PASS compact, hidden, hover, expand, tilt, reset, pinch-drag and wrist full grid"
+    return "PASS compact, hidden, hover, expand, tilt, reset, fast swipe, steady tap, pinch-drag, wrist full grid and launcher grip"
 }

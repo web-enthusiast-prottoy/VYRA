@@ -33,8 +33,10 @@ class VoiceSmoke : Instrumentation() {
                 report.appendLine("PASS verified installation")
             }
             if (options.getString("recognition") == "true") recognize(settings)
+            if (options.getString("wake") == "true") verifyWake(settings)
             if (options.getString("scene") == "true") verifyScene(settings)
-            check(report.isNotEmpty()) { "Select download, recognition or scene" }
+            if (options.getString("synthesis") == "true") synthesize()
+            check(report.isNotEmpty()) { "Select download, recognition, scene or synthesis" }
         }
         result.exceptionOrNull()?.let { report.appendLine(it.stackTraceToString()) }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -64,6 +66,68 @@ class VoiceSmoke : Instrumentation() {
                 }
             }
         }
+    }
+
+    private fun verifyWake(settings: VoiceSettings) {
+        check(settings.ready && settings.enabled && settings.wake) { "Enable Voice and Hey VYRA first" }
+        val fixture = File(targetContext.cacheDir, "wake-youtube.pcm")
+        if (fixture.isFile) {
+            val bytes = ByteBuffer.wrap(fixture.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val pcm = ShortArray(bytes.remaining()).also { bytes.get(it) }
+            val text = VoiceEngine.transcribe(settings.modelDir, "auto", pcm, wake = true)
+            check(VoiceCommands.parse(text) == VoiceCommands.Open("youtube")) { "Wrong wake command: $text" }
+            report.appendLine("PASS Hey VYRA → $text")
+        }
+        val states = java.util.concurrent.LinkedBlockingQueue<String>()
+        val engine = VoiceEngine(settings.modelDir, settings.language,
+            onState = { states.add(it) },
+            onText = { states.add("command") },
+            onError = { states.add("error: $it") },
+        )
+        fun expect(value: String) {
+            val actual = states.poll(15, TimeUnit.SECONDS)
+            check(actual == value) { "Expected $value, got $actual" }
+        }
+        engine.use {
+            it.start(continuous = false, wake = true)
+            expect("loading")
+            expect("armed")
+            it.activate(continuous = false)
+            expect("listening")
+            expect("armed") // ten seconds of silence after manual activation
+        }
+        report.appendLine("PASS wake standby, activation, timeout and close")
+    }
+
+    private fun synthesize() {
+        val dir = VoiceReplyModels.dir(targetContext)
+        if (!VoiceReplyModels.installed(dir)) {
+            VoiceReplyModels.install(dir, cancelled = { false }, progress = {})
+        }
+        check(VoiceReplyModels.installed(dir))
+        for (message in listOf("Opening YouTube", "Volume 45%", "Hello, I am VYRA.")) {
+            val start = SystemClock.elapsedRealtime()
+            val pcm = checkNotNull(NeuralSpeech.synthesize(dir, message))
+            val elapsed = SystemClock.elapsedRealtime() - start
+            check(pcm.size > NeuralSpeech.SAMPLE_RATE / 4 && pcm.any { it > 500 })
+            report.appendLine("PASS neural synthesis $message (${pcm.size} samples, $elapsed ms)")
+        }
+        check(NeuralSpeech.synthesize(dir, "বাংলা") == null)
+        val replies = VoiceReplies(targetContext)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        try {
+            runOnMainSync { replies.speak("Your workspace is ready.") { finished.countDown() } }
+            await("AudioTrack playing") {
+                var playing = false
+                runOnMainSync {
+                    val track = field(replies, "playback") as? android.media.AudioTrack
+                    playing = track?.playState == android.media.AudioTrack.PLAYSTATE_PLAYING
+                }
+                playing
+            }
+            check(finished.await(6, TimeUnit.SECONDS))
+            report.appendLine("PASS voice preview playback and completion")
+        } finally { runOnMainSync { replies.close() } }
     }
 
     private fun field(owner: Any, name: String) =
@@ -104,18 +168,78 @@ class VoiceSmoke : Instrumentation() {
                 val reply = gl { scene.executeVoice(text) }
                 report.appendLine("$text → $reply")
             }
+            if (options.getString("hud") == "true") {
+                val panel = field(scene, "voicePanel") as Panel
+                fun checkBadge() {
+                    val logo = panel.elements.single { it.mode == Shaders.VOICE }
+                    check(logo.x == 0f && logo.w == logo.h && logo.tex != 0)
+                    val labels = panel.elements.filter { it.mode == Shaders.IMAGE }
+                    check(labels.isNotEmpty() && labels.all { it.x == 0f && it.y < logo.y })
+                }
+                if (settings.wake) await("standby") { gl { field(scene, "voiceState") == VoiceWake.ARMED } }
+                gl {
+                    scene.showVoiceState("Understanding…")
+                    checkBadge()
+                    check(field(scene, "voiceWorking") == true)
+                    check(panel.elements.single { it.tooltip == "Stop listening" }.allowDwell.not())
+                }
+                Thread.sleep(1500)
+                gl {
+                    scene.showVoiceOutcome("Open YouTube", VoiceActions.Result(VoiceActions.Outcome.COMPLETED, "Opening YouTube"))
+                    scene.showVoiceState(VoiceWake.ARMED)
+                    checkBadge()
+                    check(panel.elements.count { it.mode == Shaders.IMAGE } == 2)
+                }
+                await("return to standby") { gl { panel.elements.count { it.mode == Shaders.IMAGE } == 1 } }
+                report.appendLine("PASS voice badge, centered captions, working and outcome transitions")
+                return
+            }
             val status = field(scene, "status") as Panel
             fun mic() = gl { status.elements.firstOrNull { it.tooltip == "Speak one command" } }
             if (settings.enabled && settings.ready) {
                 await("VR microphone") { mic() != null }
                 check(!mic()!!.allowDwell)
                 if (options.getString("microphone") == "true") {
+                    if (settings.wake) {
+                        await("Hey VYRA standby") { gl { field(scene, "voiceState") == VoiceWake.ARMED } }
+                    }
                     val button = mic()!!
                     gl { button.onClick!!.invoke() }
                     await("listening") { gl { field(scene, "voiceState") == "Listening" } }
                     runOnMainSync { vr.onBackPressedDispatcher.onBackPressed() }
                     await("mic shutdown") { gl { field(scene, "voiceState") == null } }
                     report.appendLine("PASS microphone startup and Back interruption")
+                    if (settings.wake) {
+                        fun arm() = gl { status.elements.firstOrNull { it.tooltip == "Arm Hey VYRA" } }
+                        await("rearm control") { arm() != null }
+                        val control = arm()!!
+                        check(!control.allowDwell)
+                        gl { control.onClick!!.invoke() }
+                        await("standby rearm") { gl { field(scene, "voiceState") == VoiceWake.ARMED } }
+                        runOnMainSync { vr.onBackPressedDispatcher.onBackPressed() }
+                        await("standby shutdown") { gl { field(scene, "voiceState") == null } }
+                        report.appendLine("PASS VR wake standby, manual activation and rearming")
+                    }
+                    if (prefs.voiceGesture) {
+                        val joints = FloatArray(42)
+                        fun point(i: Int, x: Float, y: Float) { joints[2*i] = x; joints[2*i+1] = y }
+                        point(5, -.03f, .1f); point(6, -.04f, .14f); point(8, -.08f, .20f)
+                        point(9, 0f, .1f); point(10, .01f, .14f); point(12, .035f, .215f)
+                        point(14, .03f, .12f); point(16, .03f, .065f)
+                        point(17, .05f, .08f); point(18, .05f, .10f); point(20, .05f, .065f)
+                        repeat(16) {
+                            gl {
+                                scene.handJoints(joints)
+                                scene.handAt(FloatArray(10), .1f, .4f)
+                            }
+                            Thread.sleep(45)
+                        }
+                        await("V sign activation") { gl { field(scene, "voiceState") == "Listening" } }
+                        gl { scene.handGone() }
+                        runOnMainSync { vr.onBackPressedDispatcher.onBackPressed() }
+                        await("gesture shutdown") { gl { field(scene, "voiceState") == null } }
+                        report.appendLine("PASS V sign to microphone and Back")
+                    }
                     if (settings.continuous) {
                         await("conversation control") { gl { status.elements.any { it.tooltip == "Start conversation" } } }
                         gl { status.elements.first { it.tooltip == "Start conversation" }.onClick!!.invoke() }
@@ -188,6 +312,15 @@ class VoiceSmoke : Instrumentation() {
                 gl { scene.openMovie(Uri.fromFile(movie), "Voice test") }
                 val player = gl { field(scene, "movieWindow") as MovieWindow }
                 await("movie") { player.playing }
+                gl {
+                    player.touchDown(.5f, .5f, true)
+                    player.touchMove(.5f, .25f)
+                    player.touchUp(allowTap = false)
+                    player.touchDown(.5f, .5f, true)
+                    player.touchCancel()
+                }
+                waitForIdleSync()
+                check(player.playing) { "Swipe or tracking loss paused the movie" }
                 command("Pause video")
                 await("pause") { !player.playing }
                 command("Switch to 3D side by side")

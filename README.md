@@ -36,7 +36,8 @@ VYRA automatically tunes pinch sensitivity to match your hand. You can re-run **
 
 ### 3. Hand Gestures & Window Controls
 - **Click / Tap:** Quick pinch (touch thumb and index finger together, then release).
-- **Hold / Drag:** Pinch and keep your fingers closed.
+- **Swipe or drag** by moving as soon as your thumb and index finger meet. Keep them together while moving, then open them to release.
+- **Move All Apps** by dragging the white bar below the launcher tabs. The grid, tabs and status strip move together. Swipe across the icons to change pages. Recenter to bring the launcher back.
 - **Move a Window:** Pinch and hold the **bar under any window**, place it closer or farther in your room, and release.
 - **Resize a Window:** Drag any **corner handle** to scale the window cleanly while keeping app text and layout crisp.
 - **Window Tools (Tilt / Close / Recenter):** Look at or hover over a window to open its action button and adjust tilt or layout.
@@ -44,6 +45,14 @@ VYRA automatically tunes pinch sensitivity to match your hand. You can re-run **
 - **Floating Keyboard:** Appears automatically when typing and can be moved or resized anytime.
 
 ---
+
+### 4. Hands-free commands
+
+Go to **Workspace → VYRA Voice**, download the speech model, turn on Voice and allow microphone access.
+
+- **V sign** opens one command when hand tracking is on. Spread your index and middle fingers and fold the others for about half a second. Lower the sign before using it again.
+- **Hey VYRA** is optional. Turn it on to listen locally while the VR workspace is in focus. Say “Hey VYRA, open YouTube” or say “Hey VYRA” and wait for Listening. Back or Stop disarms the mic. Use the rearm control to resume standby.
+- **Spoken replies** gives feedback for single commands. Download the optional 16.7 MiB English voice and tap **Preview voice** to hear it. Bengali and unsupported English words use an installed offline Android voice when available. Continuous conversation gives visual feedback.
 
 ## Features
 

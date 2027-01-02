@@ -41,8 +41,8 @@ class Prefs(context: Context) {
     var wideCamera by bool("wideCamera", false)
     /** Sticky handheld world stabilization + synchronized camera passthrough reprojection. */
     var stickyWorld by bool("stickyWorld", true)
-    /** Normalized skin-contact pinch threshold × 100. Default 10% triggers on real finger touch. */
-    var pinchPct by int("pinchPctV3", 10, 5..45)
+    /** Limit legacy wide calibrations while preserving tighter user settings. */
+    var pinchPct by int("pinchPctV3", 9, 5..14)
     /** Hold threshold (ms) separating quick pinch clicks from intentional drags/holds. */
     var holdMs by int("holdMs", 220, 150..400)
     /** Saved 3D Vision Pro keyboard scale percentage. */
@@ -55,6 +55,8 @@ class Prefs(context: Context) {
     var pcAddress by string("pcAddress", "")
     var pcAuto by bool("pcAuto", false)
     var voiceEnabled by bool("voiceEnabled", false)
+    var voiceWake by bool("voiceWake", false)
+    var voiceGesture by bool("voiceGesture", true)
     var voiceContinuous by bool("voiceContinuous", false)
     var voiceCursor by bool("voiceCursor", true)
     var voiceSpoken by bool("voiceSpoken", false)

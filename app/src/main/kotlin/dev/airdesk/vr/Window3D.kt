@@ -48,8 +48,9 @@ abstract class Window3D(val externalTexture: Boolean = true) {
 
     open fun touchDown(u: Float, v: Float, hand: Boolean) {}
     open fun touchMove(u: Float, v: Float) {}
-    open fun touchUp() {}
-    open fun touchCancel() = touchUp()
+    /** A classified stroke must never fall back to a click at a clamped edge. */
+    open fun touchUp(allowTap: Boolean = true) {}
+    open fun touchCancel() = touchUp(allowTap = false)
     open fun scroll(u: Float, v: Float, h: Float, amount: Float) {}
     open fun typeText(text: String) {}
     open fun pressKey(keyCode: Int) {}

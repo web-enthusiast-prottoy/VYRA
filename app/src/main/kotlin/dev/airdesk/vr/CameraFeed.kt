@@ -558,12 +558,11 @@ class CameraFeed(
         val rawWorldGap = distance(4, 8) / worldScale
         val worldZSep = abs(world[4].z() - world[8].z()) / worldScale
         val fingerBent = bend(5, 6, 7) + bend(6, 7, 8) + bend(2, 3, 4)
-        // Subtract natural flesh contact thickness (~0.075) so 10% trigger matches skin contact;
-        // tolerate normal 3/4 monocular Z-noise and only penalize stiff flat-palm finger crossings.
-        val flatGuard = if (fingerBent < 0.04f && rawImageGap < 0.20f && worldZSep > 0.36f) 0.18f else 0f
-        val zPenalty = (if (worldZSep > 0.48f) (worldZSep - 0.48f) * 0.45f else 0f) + flatGuard
+        // Keep raw geometry as an independent veto. A low 2D gap alone can be a
+        // crossing, and older calibrations could treat a wide air gap as contact.
+        val contactPossible = HandGestures.nearContact(rawImageGap, rawWorldGap, worldZSep, fingerBent)
         val imageGap = ((rawImageGap - SKIN_OFFSET) / SKIN_SPAN).coerceIn(0f, 1.2f)
-        val gap = (((rawWorldGap - SKIN_OFFSET) / SKIN_SPAN) + zPenalty).coerceIn(0f, 1.2f)
+        val gap = ((rawWorldGap - SKIN_OFFSET) / SKIN_SPAN).coerceIn(0f, 1.2f)
         if (gap < statMinGap) statMinGap = gap
         if (gap > statMaxGap) statMaxGap = gap
         lastHand = SystemClock.uptimeMillis()
@@ -601,7 +600,7 @@ class CameraFeed(
         }
         lastPalm = palm
         stats(gap)
-        pinch.update(tips, gap, real / seen.coerceAtLeast(0.01f), palm, imageGap, lastHand, curled)
+        pinch.update(tips, gap, real / seen.coerceAtLeast(0.01f), palm, imageGap, lastHand, curled, contactPossible)
         return true
     }
 
@@ -655,7 +654,7 @@ class CameraFeed(
     }
 
     companion object {
-        private const val SKIN_OFFSET = 0.075f
+        private const val SKIN_OFFSET = 0.055f
         private const val SKIN_SPAN = 0.72f
         private const val GPU_ZERO_FALLBACK_RUNS = 30
         private val TIPS = intArrayOf(4, 8, 12, 16, 20)

@@ -1,6 +1,33 @@
 # VYRA Voice
 
-## Live checkpoint · 2026-12-31
+## Live checkpoint · 2027-01-02
+
+VYRA 0.26-preview (version code 26) builds on `d980d7f`. The 0.25 notes below are historical. The voice features are opt-in. All user controls live in **Workspace → VYRA Voice**.
+
+- **Gesture activation.** With voice and hand tracking enabled, hold a V sign for 550 ms. Extend and separate the index and middle fingers while folding the ring and little fingers. Release the sign before repeating. The shortcut starts one command and stays separate from the open-palm launcher. Disable it with **V sign for voice**.
+- **Voice activation.** Enable **Hey VYRA** to arm the mic in foreground VR. A pulsing blue prism indicates standby. Say “Hey VYRA, open YouTube” or use the phrase alone and then speak within ten seconds. Speech detection and transcription run locally using the existing voice models. Only a recognized greeting and name at the beginning of an utterance can activate a command in standby. Back or Stop disarms it until rearmed or a fresh session starts. Losing focus suspends capture. Standby can consume additional power in noisy rooms.
+- **Voice overlay.** The circular VYRA logo sits above centered captions. The cyan ring responds to microphone volume, a violet highlight rotates during processing, and the transcript and answer stay visible briefly after a command. Tap the logo to stop listening.
+- **Spoken replies.** Enable this for single commands. Install the separate, verified 16.7 MiB KittenTTS 2 Nano INT4 English download for the Serena voice and 24 kHz output. The APK includes ONNX Runtime Android 1.22.0. Playback closes the mic first and completion can rearm standby. Continuous conversation stays silent. Bengali, unsupported phrases and missing packs use an installed offline system voice if available. Preview and removal work separately from speech recognition.
+- **Pinch and swipe.** Raw image and world-space gaps, fingertip depth and joint bend constrain contact. Saved and learned thresholds have a 14% ceiling. The first contact position survives confirmation. The scene classifies movement before aim smoothing so a fast stroke can start between render frames. Moving or losing tracking cannot commit a deferred button tap. Drag the white grip under All Apps to move the launcher as a group. Its location survives closing and reopening in the same session until recentered.
+
+### Verification and handoff
+
+Run `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug`. The two native ABIs were rebuilt for the new wake flag and stream reset. Rebuild both with `native/voice/build-android.sh` if the JNI signature changes.
+
+On an isolated API 36 ARM64 emulator, use the fixtures from the 0.25 section plus an optional 16 kHz mono signed little-endian PCM recording of “Hey VYRA, open YouTube” at `cache/wake-youtube.pcm`. Enable Voice, Hey VYRA, V sign, spoken replies and continuous conversation for full coverage. The controls tests modify preferences, so use a test device.
+
+```sh
+adb shell am instrument -w -e gesturesOnly true dev.airdesk.vr.test/dev.airdesk.vr.TrackingSmoke
+adb shell am instrument -w -e tutorialOnly true dev.airdesk.vr.test/dev.airdesk.vr.TrackingSmoke
+adb shell am instrument -w -e scene true -e hud true dev.airdesk.vr.test/dev.airdesk.vr.VoiceSmoke
+adb shell am instrument -w -e wake true -e recognition true -e synthesis true -e scene true -e microphone true dev.airdesk.vr.test/dev.airdesk.vr.VoiceSmoke
+```
+
+For 0.26, all 111 JVM tests passed and both Android builds completed. Debug lint found 0 errors and 22 warnings. Emulator checks passed for the voice overlay in single view and headset mode, including the stop control and the return to standby. Other emulator runs passed, including fast swipe versus tap, page switching without app launch, tracking cancellation during playback, launcher grip movement and recentering, the tutorial, single-command and continuous voice, English and Bengali decoding, a synthetic wake recording, V-sign microphone activation, silence timeout, Back, rearming, three neural synthesis samples and AudioTrack preview completion. The old tilt test now checks the actual two-degree steps.
+
+The next device pass should check air gaps and tilted pinches at multiple distances, fast vertical scrolling and horizontal app paging in a headset, Bangladeshi accents, false wakes from media, speaker echo, and thermal load. Emulator hand inputs are synthetic. Perceived voice quality needs a listening test on real speakers.
+
+## Historical checkpoint · 2026-12-31
 
 Base `16ec928` (VYRA v0.24), targeting v0.25 Voice Preview (`versionCode 25`, `versionName 0.25-preview`). Phases 0–2 and core Phase 3 features are implemented and verified on the JVM and an API 36 ARM64 Android emulator (`emulator-5584`); physical Android phone validation and Phases 4–7 remain pending. Preserve proposed roadmap estimates and targets below as targets until measured on physical hardware.
 

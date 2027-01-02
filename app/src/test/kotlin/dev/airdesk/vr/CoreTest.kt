@@ -61,12 +61,12 @@ class CoreTest {
         }
         gap(0.9f, 0.9f, 0.9f, 0.2f, 0.9f)
         assertEquals("", log.toString())
-        gap(0.2f, 0.2f, 0.40f, 0.40f, 0.49f, 0.2f)
-        p.lost(now + 10); p.lost(now + 20); gap(0.2f)
+        gap(0.12f, 0.12f, 0.18f, 0.18f, 0.22f, 0.12f)
+        p.lost(now + 10); p.lost(now + 20); gap(0.12f)
         assertEquals("D", log.toString())
         gap(0.6f, 0.6f)
         assertEquals("DU", log.toString())
-        gap(0.2f, 0.2f); p.expire(now + 260)
+        gap(0.12f, 0.12f); p.expire(now + 260)
         assertEquals("DUDUL", log.toString())
     }
 
@@ -105,19 +105,21 @@ class CoreTest {
         // Fingers near each other (0.38-0.40) must NOT fire early before real touch.
         gap(0.85f, 0.40f, 0.39f, 0.38f)
         assertEquals("", log.toString())
-        // Real contact (< 0.33 for 2 frames) fires cleanly; relaxed (> 0.46) releases cleanly.
+        // A legacy 33% calibration can no longer trigger at this visible gap.
         gap(0.31f, 0.30f)
+        assertEquals("", log.toString())
+        gap(0.12f, 0.11f)
         assertEquals("D", log.toString())
         gap(0.50f, 0.52f)
         assertEquals("DU", log.toString())
         // Wide-open hand releases immediately without waiting 2 frames.
-        gap(0.28f, 0.28f, 0.80f)
+        gap(0.12f, 0.12f, 0.80f)
         assertEquals("DUDU", log.toString())
-        // Custom tighter threshold refuses 0.31f and triggers on 0.26f.
-        p.setThreshold(0.28f)
-        gap(0.31f, 0.31f)
+        // A tighter user calibration still takes precedence.
+        p.setThreshold(0.08f)
+        gap(0.11f, 0.11f)
         assertEquals("DUDU", log.toString())
-        gap(0.26f, 0.25f)
+        gap(0.07f, 0.06f)
         assertEquals("DUDUD", log.toString())
     }
 
@@ -167,7 +169,7 @@ class CoreTest {
         for ((x, y) in listOf(.22f to .6f, .9f to .29f, .55f to .5f, 1.2f to 1f)) {
             val scale = Scene.launcherScale(x, y)
             assertTrue(.8f * scale < 2 * x)
-            assertTrue((.86f + .095f) * scale < 2 * y)
+            assertTrue((.86f + .15f + .05f) * scale < 2 * y)
         }
     }
 

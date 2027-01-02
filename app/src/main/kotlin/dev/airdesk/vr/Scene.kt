@@ -41,6 +41,7 @@ class Scene(
         fun closeWindow(window: AppWindow)
         fun openWeb(url: String, title: String): WebWindow
         fun startVoice(continuous: Boolean)
+        fun armVoice()
         fun stopVoice()
         fun openMovieWindow(uri: Uri, title: String): MovieWindow
         fun openCinemaPicker()
@@ -81,6 +82,8 @@ class Scene(
     val tutorial = TutorialController()
 
     private val launcherPose = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+    private val launcherOrigin = FloatArray(3)
+    private var launcherMoved = false
     private var centerPending = true
     private var poseReady = false
     private var usingRoomPose = false
@@ -90,9 +93,21 @@ class Scene(
     private val timeFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
     private val status = Panel(dist = 2f)
     private val voicePanel = Panel(dist = 2f)
+    private val voiceLogo by lazy {
+        val bitmap = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.prism)
+        Gl.texture(bitmap).also { bitmap.recycle() }
+    }
+    internal var voiceInputLevel = 0f
+    private var voiceLevel = 0f
+    private var voiceClock = 0f
+    private var voiceOffset = -.62f
+    private var voiceWorking = false
+    private var voiceMeterActive = false
     private var voiceEnabled = false
     private var voiceContinuous = false
+    private var voiceWake = false
     private var voiceState: String? = null
+    private val voiceListening get() = voiceState != null && voiceState != VoiceWake.ARMED
     private val toast = Panel(pitch = -23f, dist = 1.5f)
     private val darkPrompt = Panel(pitch = -9f, dist = 1.55f)
     private val scan = Panel(pitch = -11f, dist = 1.6f)
@@ -189,7 +204,10 @@ class Scene(
     private var hit: Hit? = null
     private var pressed: Hit? = null
     private var isDown = false
-    private var clickFiredOnDown = false
+    private val voiceGesture = VoiceGesture()
+    private var pinchDx = 0f
+    private var pinchDy = 0f
+    private var pinchMoved = false
     private var downAt = 0L
     private var longFired = false
     private var swiped = false
@@ -1450,6 +1468,18 @@ class Scene(
         button(tabs, Glyph.ENVIRONMENT, 0f, 0f, 0.15f, tab == Tab.ENVIRONMENTS, tooltip = "Worlds") { show(Tab.ENVIRONMENTS) }
         button(tabs, Glyph.SETTINGS, 0.17f, 0f, 0.15f, tab == Tab.SETTINGS, tooltip = "Settings") { show(Tab.SETTINGS) }
         button(tabs, Glyph.EXIT, 0.34f, 0f, 0.15f, tooltip = "Exit VYRA") { host.exit() }
+        // Keep the grip on the dock so dragging never competes with app paging.
+        tabs.add(Element(0f, -.15f, .54f, .10f, Shaders.SOLID).apply {
+            radius = h / 2f
+            color = floatArrayOf(0f, 0f, 0f, 0f)
+            grab = true
+            tooltip = "Move launcher"
+        })
+        tabs.add(Element(0f, -.15f, .42f, .015f, Shaders.SOLID).apply {
+            radius = h / 2f
+            color = floatArrayOf(1f, 1f, 1f, .94f)
+            z = .005f
+        })
     }
 
     private fun show(next: Tab) {
@@ -2062,18 +2092,22 @@ class Scene(
         windows.filterIsInstance<WebWindow>().forEach { it.setActive(true) }
     }
 
-    fun configureVoice(enabled: Boolean, continuous: Boolean) {
+    fun configureVoice(enabled: Boolean, continuous: Boolean, wake: Boolean) {
         voiceEnabled = enabled
         voiceContinuous = continuous
+        voiceWake = wake
         statusAt = 0L
         if (wrist.visible) buildWrist()
     }
 
     fun showVoiceState(state: String?) {
         if (state == voiceState) return
-        val changed = (state != null) != (voiceState != null)
+        val changed = (state != null) != (voiceState != null) ||
+            (state == VoiceWake.ARMED) != (voiceState == VoiceWake.ARMED)
         voiceState = state
-        if (state != null) voiceCardUntil = 0L
+        // Standby and continuous listening resume immediately after a command.
+        // Keep its result readable until the next utterance begins.
+        if (state == "Hearing you…" || state == "Understanding…") voiceCardUntil = 0L
         if (changed) {
             statusAt = 0L
             if (wrist.visible) buildWrist()
@@ -2086,9 +2120,6 @@ class Scene(
         voiceReplyText = result.message
         voiceOutcomeTone = result.tone
         voiceCardUntil = SystemClock.uptimeMillis() + 2800L
-        if (voiceState != null) {
-            toast(result.message)
-        }
         rebuildVoicePanel()
     }
 
@@ -2096,10 +2127,36 @@ class Scene(
         val now = SystemClock.uptimeMillis()
         val draft = voiceDictationDraft
         val state = voiceState
-        val showOutcome = state == null && draft == null && now < voiceCardUntil && voiceReplyText.isNotEmpty()
+        val showOutcome = draft == null && now < voiceCardUntil && voiceReplyText.isNotEmpty()
         voicePanel.visible = draft != null || state != null || showOutcome
         if (!voicePanel.visible) return
+        voiceWorking = state == "Starting…" || state == "Understanding…"
+        voiceMeterActive = voiceListening && !voiceWorking
+        val accent = when {
+            draft != null -> floatArrayOf(.38f, .72f, 1f, 1f)
+            showOutcome && voiceOutcomeTone == Tone.ERROR -> floatArrayOf(1f, .42f, .48f, 1f)
+            showOutcome && voiceOutcomeTone == Tone.WARNING -> floatArrayOf(1f, .72f, .34f, 1f)
+            showOutcome && !voiceListening -> floatArrayOf(.25f, .87f, .69f, 1f)
+            voiceWorking -> floatArrayOf(.65f, .46f, 1f, 1f)
+            voiceMeterActive -> floatArrayOf(.10f, .83f, 1f, 1f)
+            else -> floatArrayOf(.39f, .64f, 1f, 1f)
+        }
         voicePanel.rebuild {
+            val logoY = if (draft == null) .14f else .235f
+            voicePanel.add(Element(0f, logoY, .30f, .30f, Shaders.VOICE).apply {
+                tex = voiceLogo
+                color = accent
+            })
+            if (state != null && draft == null) {
+                // The translucent outer glow should not intercept clicks on the app behind it.
+                voicePanel.add(Element(0f, logoY, .19f, .19f, Shaders.SOLID).apply {
+                    radius = w / 2f
+                    color = floatArrayOf(0f, 0f, 0f, 0f)
+                    allowDwell = false
+                    tooltip = "Stop listening"
+                    onClick = { host.stopVoice() }
+                })
+            }
             if (draft != null) {
                 val targetName = if (appSearchActive && homeVisible && tab == Tab.APPS) "App Search"
                     else voiceDictationTarget?.title ?: "Window"
@@ -2136,39 +2193,23 @@ class Scene(
                 }
                 return@rebuild
             }
-            if (state != null) {
-                val tint = if (state == "Understanding…") floatArrayOf(.8f, .68f, 1f, 1f)
-                    else floatArrayOf(.36f, .91f, 1f, 1f)
-                voicePanel.add(Element(0f, 0f, .63f, .13f, Shaders.GLASS).apply {
-                    radius = h / 2
-                    color = floatArrayOf(.02f, .06f, .13f, .75f)
-                })
-                voicePanel.add(Element(-.238f, 0f, .063f, .063f, Shaders.IMAGE).apply {
-                    tex = text.glyph(Glyph.WAVE).id
-                    color = tint
-                    z = .007f
-                })
-                label(voicePanel, state, 0f, 0f, .043f, 600, 8.6f).z = .007f
-                button(voicePanel, Glyph.STOP, .24f, 0f, .105f, selected = true, tooltip = "Stop listening") {
-                    host.stopVoice()
-                }
-                return@rebuild
-            }
-            val heard = voiceTranscript.let { if (it.length > 32) "“${it.take(31)}…”" else "“$it”" }
-            val replyColor = when (voiceOutcomeTone) {
-                Tone.POSITIVE -> floatArrayOf(.39f, 1f, .75f, 1f)
-                Tone.WARNING -> floatArrayOf(1f, .76f, .34f, 1f)
-                Tone.ERROR -> floatArrayOf(1f, .52f, .48f, 1f)
-                Tone.NORMAL -> floatArrayOf(1f, 1f, 1f, .94f)
-            }
-            voicePanel.add(Element(0f, 0f, .74f, .155f, Shaders.GLASS).apply {
-                radius = .072f
-                color = floatArrayOf(.02f, .06f, .13f, .78f)
+            val caption = if (showOutcome) voiceReplyText else state.orEmpty()
+            val hasTranscript = showOutcome && voiceTranscript.isNotBlank()
+            val background = voicePanel.add(Element(0f, -.044f, 0f, .096f, Shaders.SOLID).apply {
+                color = floatArrayOf(.025f, .045f, .085f, .84f)
             })
-            label(voicePanel, heard, 0f, .028f, .029f, 500, 26f, alpha = .78f).z = .007f
-            label(voicePanel, voiceReplyText, 0f, -.028f, .036f, 650, 28f).apply {
-                color = replyColor; z = .007f
+            val title = label(voicePanel, caption, 0f, if (hasTranscript) -.089f else -.044f,
+                .048f, 600, 18f)
+            title.z = .008f
+            background.w = title.w + .11f
+            if (hasTranscript) {
+                val heard = label(voicePanel, "“$voiceTranscript”", 0f, -.025f, .036f, 500, 24f, alpha = .84f)
+                heard.z = .008f
+                background.w = maxOf(background.w, heard.w + .11f)
+                background.h = .151f
+                background.y = -.057f
             }
+            background.radius = background.h / 2f
         }
     }
 
@@ -2183,9 +2224,11 @@ class Scene(
         val sound = prefs.environment != Environment.CAMERA || immersion > 0
         val muted = prefs.worldMuted
         val count = windows.size
-        val listening = voiceState != null
+        val listening = voiceListening
+        val armed = voiceState == VoiceWake.ARMED
+        val showWake = voiceWake && voiceState == null
         val showConversation = voiceContinuous && !listening
-        val value = "$time|$battery|$temp|$finding|${prefs.hands}|$handSeen|$count|$sound|$muted|$voiceEnabled|$showConversation|$listening"
+        val value = "$time|$battery|$temp|$finding|${prefs.hands}|$handSeen|$count|$sound|$muted|$voiceEnabled|$showConversation|$listening|$showWake|$armed"
         if (value == statusText) return
         statusText = value
         status.rebuild {
@@ -2194,7 +2237,8 @@ class Scene(
             val amber = floatArrayOf(1f, .73f, .32f, 1f)
             val width = .68f + (if (prefs.hands) .10f else 0f) + (if (finding) .10f else 0f) +
                 (if (count > 0) .39f else .12f) + (if (sound) .12f else 0f) +
-                (if (voiceEnabled) .12f else 0f) + (if (showConversation) .12f else 0f)
+                (if (voiceEnabled) .12f else 0f) + (if (showConversation) .12f else 0f) +
+                (if (showWake) .21f else 0f)
             status.add(Element(0f, 0f, width, .125f, Shaders.GLASS).apply {
                 radius = h / 2; color = floatArrayOf(.025f, .035f, .06f, .42f); blocks = false
             })
@@ -2234,7 +2278,7 @@ class Scene(
             if (count > 0 || sound || voiceEnabled) divider(left + .012f)
             if (voiceEnabled) {
                 button(status, if (listening) Glyph.STOP else Glyph.MIC, left + .073f, 0f, .11f,
-                    selected = listening, tooltip = if (listening) "Stop listening" else "Speak one command") {
+                    selected = listening || armed, tooltip = if (listening) "Stop listening" else "Speak one command") {
                     if (listening) host.stopVoice() else host.startVoice(false)
                 }
                 left += .12f
@@ -2243,6 +2287,18 @@ class Scene(
                         host.startVoice(true)
                     }
                     left += .12f
+                }
+                if (showWake) {
+                    val x = left + .116f
+                    status.add(Element(x, 0f, .19f, .09f, Shaders.SOLID).apply {
+                        radius = h / 2
+                        color = floatArrayOf(1f, 1f, 1f, .10f)
+                        allowDwell = false
+                        tooltip = "Arm Hey VYRA"
+                        onClick = { host.armVoice() }
+                    })
+                    label(status, "Hey VYRA", x, 0f, .030f, 600, 9f).z = .007f
+                    left += .21f
                 }
             }
             if (count > 0) {
@@ -2501,7 +2557,11 @@ class Scene(
     private fun arrange() {
         val center = if (homeVisible) home.yaw else deg(atan2(headNow[8], headNow[10]))
         val rawPitch = if (homeVisible) home.pitch else deg(asin((-headNow[9]).coerceIn(-1f, 1f)))
-        val centerPitch = rawPitch.coerceIn(-12f, 16f)
+        arrangeAt(center, rawPitch)
+    }
+
+    private fun arrangeAt(center: Float, pitch: Float) {
+        val centerPitch = pitch.coerceIn(-12f, 16f)
         val taken = windows.filter { it.movedByUser || room.hasAnchor(it) }.map(::slotOf).toMutableList()
         for (w in windows.asReversed()) {
             if (w.movedByUser || room.hasAnchor(w)) continue
@@ -2789,12 +2849,11 @@ class Scene(
         exitCinema(false)
         if (windows.isEmpty()) return
         val yaw = deg(atan2(headNow[8], headNow[10]))
-        home.targetYaw = yaw
-        home.targetPitch = deg(asin((-headNow[9]).coerceIn(-1f, 1f)))
-        home.settle()
+        val pitch = deg(asin((-headNow[9]).coerceIn(-1f, 1f)))
         room.releaseAllAnchors()
         windows.forEach { it.movedByUser = false }
-        arrange(); setHome(false)
+        arrangeAt(yaw, pitch)
+        setHome(false)
         toast("Windows gathered in front of you")
     }
 
@@ -2842,7 +2901,7 @@ class Scene(
                 ) { toggleWorldMute() }
             )
             if (voiceEnabled) {
-                val active = voiceState != null
+                val active = voiceListening
                 add(WristItem(if (active) Glyph.STOP else Glyph.MIC,
                     if (active) "Stop listening" else "Speak one command", active) {
                     wrist.visible = false
@@ -3072,10 +3131,27 @@ class Scene(
         else if (homeVisible && tab == Tab.APPS && v != 0f) goTo(page + if (v < 0) 1 else -1)
     }
 
-    fun centerLauncher() { centerPending = true }
+    fun centerLauncher() {
+        if (!launcherMoved) centerPending = true
+    }
+
+    private fun positionLauncher(yaw: Float, pitch: Float, distance: Float) {
+        home.targetYaw = yaw
+        home.targetPitch = pitch
+        home.yaw = yaw
+        home.pitch = pitch
+        home.dist = distance
+        tabs.dist = distance
+        status.dist = distance
+        // A shared, gravity-level basis keeps all three panels and their hit tests aligned.
+        Matrix.setIdentityM(launcherPose, 0)
+        Matrix.rotateM(launcherPose, 0, yaw, 0f, 1f, 0f)
+        Matrix.rotateM(launcherPose, 0, pitch, 1f, 0f, 0f)
+    }
 
     fun recentered() {
         lastLayout = emptyList()
+        launcherMoved = false
         centerLauncher()
         tutorialPanel.targetYaw = deg(atan2(headNow[8], headNow[10]))
         tutorialPanel.settle()
@@ -3100,6 +3176,9 @@ class Scene(
         val x = if (lens == null) minOf(-g.left, g.right) else minOf(lens.outer, lens.inner) - .025f
         val y = lens?.vertical ?: minOf(-g.bottom, g.top)
         val scale = launcherScale(x, y)
+        // Keep the badge clear of the launcher and its grip whenever the lens allows it.
+        val lowerEdge = 2f * y / scale
+        voiceOffset = if (lowerEdge >= 1.55f) -1.31f else -.64f
         val helpScale = minOf(1f, x / .36f, y / .25f).coerceAtLeast(.1f)
         val nextBase = (scale * 1.05f).coerceIn(0.45f, 1.08f)
         val kbFactor = if (keyboardPreviewScale > 0f) keyboardPreviewScale else prefs.keyboardScalePct / 100f
@@ -3125,7 +3204,8 @@ class Scene(
         // Damp fingertip velocity strongly during the closing / pre-hold window so pinch flex doesn't pull the aim off target.
         val speedScale = when {
             closingDamp && !handPressed -> 0.14f
-            handPressed && !holdEngaged -> 0.18f
+            handPressed && !holdEngaged -> .35f
+            handPressed -> 1.65f
             else -> 1f
         }
         for (i in 0 until 10 step 2) {
@@ -3193,8 +3273,12 @@ class Scene(
         return fallback
     }
 
-    fun handAt(points: FloatArray, close: Float, depth: Float, palm: Float = 0f, closing: Boolean = false) {
-        points.copyInto(tipTarget)
+    fun handAt(
+        points: FloatArray, close: Float, depth: Float, palm: Float = 0f,
+        closing: Boolean = false, reliableMotion: Boolean = close >= .82f,
+    ) {
+        // Opening fingers can jump the midpoint. Keep the last closed pose until release.
+        if (!handPressed || reliableMotion) points.copyInto(tipTarget)
         closeness = close
         val now = SystemClock.uptimeMillis()
         if (!handSeen) {
@@ -3230,7 +3314,12 @@ class Scene(
             aimTime = now
         }
 
-        val showPalmAction = prefs.wristMenu && !tutorial.active && !scanning && !isDown && palm > 0.5f && close < 0.35f
+        if (isDown && handPressed && reliableMotion) trackPinchMotion(points)
+
+        val victory = voiceEnabled && prefs.voiceGesture && jointsReady && !isDown &&
+            !tutorial.active && !scanning && !locating && HandGestures.victory(jointTarget)
+        if (voiceGesture.update(victory, now)) host.startVoice(false)
+        val showPalmAction = !victory && prefs.wristMenu && !tutorial.active && !scanning && !isDown && palm > 0.5f && close < 0.35f
         if (showPalmAction) {
             if (palmSince == 0L) palmSince = now
             else if (now - palmSince > 450) {
@@ -3244,6 +3333,31 @@ class Scene(
             }
             if (prefs.compactPalmBar && wrist.visible) wristUntil = maxOf(wristUntil, now + 2500)
         } else palmSince = 0L
+    }
+
+    /** Observe camera samples directly. A whole swipe can fit between rendered frames. */
+    private fun trackPinchMotion(points: FloatArray) {
+        val x = (points[0] + points[2]) * .5f
+        val y = (points[1] + points[3]) * .5f
+        val dx = x - handPressAt[0]
+        val dy = y - handPressAt[1]
+        val started = if (pinchMoved) hypot(dx - pinchDx, dy - pinchDy) > .018f
+            else HandGestures.dragIntent(dx, dy, pinchDx, pinchDy)
+        pinchDx = dx
+        pinchDy = dy
+        if (!started) return
+        pinchMoved = true
+        val target = pressed ?: return
+        val e = target.element
+        if (e?.window == null && e?.grab != true && e?.corner != true && e?.slider != true &&
+            !(target.panel === home && tab == Tab.APPS)) return
+        engageHold()
+        // Bypass pre-pinch damping on the first decisive sample, retaining the aim offset.
+        points.copyInto(tips)
+        handNow[0] = x
+        handNow[1] = y
+        aimHand()
+        drag()
     }
 
     fun handJoints(points: FloatArray) {
@@ -3269,6 +3383,7 @@ class Scene(
     }
 
     fun handGone() {
+        voiceGesture.reset()
         if (handPressed) cancelInput()
         palmSince = 0L; aimTime = 0L; closingAt = 0L; aimCount = 0
         closingDamp = false; holdEngaged = false; grabSmoothInit = false
@@ -3286,6 +3401,9 @@ class Scene(
         handShift.fill(0f)
         handPressed = true
         handNow.copyInto(handPressAt)
+        pinchDx = 0f
+        pinchDy = 0f
+        pinchMoved = false
         gazeStart = floatArrayOf(rayYaw(), rayPitch())
         val now = SystemClock.uptimeMillis()
         val locked = aimSampleBefore(now, minAgoMs = 65L, maxAgoMs = 360L)
@@ -3299,8 +3417,7 @@ class Scene(
         aimHand()
         depthAtPress = if (smoothHandDepth > 0.05f) smoothHandDepth else handDepth
         grabSmoothInit = false
-        val hitAny = press()
-        Log.i("VYRA", "handPress: hit=$hitAny hasEl=${pressed?.element != null} yaw=${"%.1f".format(rayYaw())} pitch=${"%.1f".format(rayPitch())}")
+        press()
     }
 
     fun cancelInput(handOnly: Boolean = false) {
@@ -3308,7 +3425,7 @@ class Scene(
         val p = pressed
         isDown = false; handPressed = false; holdEngaged = false; closingDamp = false
         pressed = null; gazeStart = null
-        clickFiredOnDown = false; dwell = 0f
+        dwell = 0f
         host.setHolding(false)
         p?.element?.window?.touchCancel()
         if (p?.panel === keyboard && p.element?.corner == true) {
@@ -3349,7 +3466,7 @@ class Scene(
             return false
         }
         if (h?.panel?.free == true) lastLayout = emptyList()
-        hit = h; pressed = h; isDown = true; clickFiredOnDown = false
+        hit = h; pressed = h; isDown = true
         holdEngaged = false; host.setHolding(false)
         downAt = SystemClock.uptimeMillis(); longFired = false; swiped = false
         if (wrist.visible && h?.panel !== wrist) wrist.visible = false
@@ -3361,26 +3478,24 @@ class Scene(
         pressYaw = rayYaw(); pressPitch = rayPitch()
         grabYaw = rayYaw(); grabPitch = rayPitch()
         if (e?.grab == true) {
+            if (h.panel === tabs) {
+                grabSmoothInit = false
+                engageHold()
+            }
             windows.firstOrNull { it.panel === h.panel }?.let {
                 room.releaseAnchor(it)
                 focus(it)
                 engageHold()
             }
-            val to = FloatArray(3) { h.panel.pos[it] - eye[it] }
+            // The grip is below the launcher center. Preserve that offset throughout the drag.
+            val center = if (h.panel === tabs) home else h.panel
+            val to = FloatArray(3) { center.pos[it] - eye[it] }
             grabDistance = hypot(hypot(to[0], to[1]), to[2]).coerceAtLeast(0.3f)
             grabYaw = angle(deg(atan2(-to[0], -to[2])) - grabYaw)
             grabPitch = deg(asin((to[1] / grabDistance).coerceIn(-1f, 1f))) - grabPitch
         }
-        // Fast one-shot pinch-click on simple controls; calibration/windows/drag/swipe wait for hold or release.
-        val isSwipeableAppGrid = h?.panel === home && tab == Tab.APPS
-        if (!tutorial.active && handPressed && e != null && e.onClick != null && e.onLong == null && !e.grab && !e.corner && !e.slider && e.window == null && !isSwipeableAppGrid) {
-            clickFiredOnDown = true
-            host.playClick()
-            Log.i("VYRA", "handPress: instantClick=true")
-            e.onClick?.invoke()
-        } else if (e != null && (e.window != null || e.grab || e.corner || e.slider || tutorial.active)) {
-            host.playClick()
-        }
+        // Wait for release on buttons. A drag or lost hand must never commit a click.
+        if (e != null && (e.grab || e.corner || e.slider)) host.playClick()
         return e != null
     }
 
@@ -3411,8 +3526,8 @@ class Scene(
                 }
             }
             win != null -> {
-                // Keep quick taps inside windows immune to small pinch twitches before holdMs.
-                if (!handPressed || holdEngaged || dispDeg >= 3.8f || (elapsed >= prefs.holdMs && dispDeg >= 1.2f)) {
+                // A deliberate stroke bypasses the hold timer. Tiny slow corrections still use it.
+                if (!handPressed || holdEngaged || pinchMoved || dispDeg >= 2.2f || (elapsed >= prefs.holdMs && dispDeg >= 1.2f)) {
                     engageHold()
                     if (p.panel.intersect(eye, ray, tmp)) win.touchMove(tmp[0] / e.w + 0.5f, 0.5f - tmp[1] / e.h)
                 }
@@ -3483,25 +3598,47 @@ class Scene(
                         keyboard.targetPitch = (pitch - 14f).coerceIn(-35f, 10f)
                         return
                     }
-                    val w = windows.firstOrNull { it.panel === p.panel } ?: return
-                    w.movedByUser = true
                     val curDepth = if (smoothHandDepth > 0.05f) smoothHandDepth else handDepth
                     val reach = if (handPressed && depthAtPress > 0.05f) curDepth / depthAtPress else 1f
                     val factor = WindowControls.depthFactor(reach)
+                    if (p.panel === tabs) {
+                        if (dispDeg < 0.8f && factor == 1f) return
+                        launcherMoved = true
+                        centerPending = false
+                        eye.copyInto(launcherOrigin)
+                        positionLauncher(
+                            grabSmoothYaw,
+                            grabSmoothPitch.coerceIn(-55f, 55f),
+                            (grabDistance * factor).coerceIn(1.35f, 3.2f),
+                        )
+                        return
+                    }
+                    val w = windows.firstOrNull { it.panel === p.panel } ?: return
+                    w.movedByUser = true
                     place(w, grabSmoothYaw, grabSmoothPitch.coerceIn(-60f, 60f), grabDistance * factor)
                     if (room.active || factor != 1f) showDistance(w)
                 }
             }
             !tutorial.active && p.panel === home && tab == Tab.APPS -> {
                 val moved = angle(rayYaw() - grabYaw)
-                if (!swiped && !longFired && (elapsed >= 60 || abs(moved) > 3f) && abs(moved) > if (handPressed) 10f else 6f) {
+                val enough = if (handPressed) abs(moved) > 4.5f && abs(moved) > abs(rayPitch() - pressPitch) else abs(moved) > 6f
+                if (!swiped && !longFired && enough) {
                     engageHold(); swiped = true; goTo(page + if (moved > 0) 1 else -1)
                 }
             }
         }
-        if (e?.onLong != null && !longFired && !swiped && elapsed > 800 && dispDeg < 3.5f && (!handPressed || holdEngaged)) {
+        if (e?.onLong != null && !longFired && !swiped && elapsed > 800 && dispDeg < 3.5f && (!handPressed || !pinchMoved)) {
             longFired = true; e.onLong?.invoke()
         }
+    }
+
+    /** Process the final touchscreen coordinate even if the entire swipe arrived in one frame. */
+    fun finishTouch() {
+        if (isDown && !handPressed) {
+            hit = pick()
+            drag()
+        }
+        release()
     }
 
     fun release() {
@@ -3511,14 +3648,16 @@ class Scene(
         holdEngaged = false
         closingDamp = false
         host.setHolding(false)
-        val alreadyClicked = clickFiredOnDown
-        clickFiredOnDown = false
         val p = pressed; pressed = null
         val e = p?.element ?: return
         if (e.grab) {
             if (wasHolding) windows.firstOrNull { it.panel === p.panel }?.let(::pin)
         }
-        else if (e.window != null) e.window!!.touchUp()
+        else if (e.window != null) {
+            val allowTap = !handPressed || !pinchMoved
+            if (allowTap && !wasHolding) host.playClick()
+            e.window!!.touchUp(allowTap)
+        }
         else if (e.corner) {
             if (p.panel === keyboard) {
                 if (keyboardPreviewScale > 0f) {
@@ -3535,10 +3674,9 @@ class Scene(
                 buildWindow(w)
             }
         }
-        else if (!alreadyClicked && !longFired && !swiped && !e.slider) {
-            val steady = handPressed && hypot(angle(rayYaw() - pressYaw), rayPitch() - pressPitch) < 4.5f
-            val willClick = steady || hit?.element === e
-            if (handPressed) Log.i("VYRA", "handRelease: click=$willClick steady=$steady sameEl=${hit?.element === e}")
+        else if (!longFired && !swiped && !e.slider && !(handPressed && pinchMoved)) {
+            val steady = hypot(angle(rayYaw() - pressYaw), rayPitch() - pressPitch) < 3.0f
+            val willClick = if (handPressed) steady else hit?.element === e
             if (willClick) {
                 host.playClick()
                 e.onClick?.invoke()
@@ -3719,26 +3857,30 @@ class Scene(
             if (now > wristUntil || scanning || tutorial.active) wrist.visible = false
         }
         if (home.visible && centerPending) {
-            home.targetYaw = deg(atan2(headNow[8], headNow[10]))
-            home.targetPitch = deg(asin((-headNow[9]).coerceIn(-1f, 1f))).coerceIn(-22f, 22f)
-            // Gravity-leveled basis (zero phone roll) so the launcher and open windows share a straight horizon.
-            Matrix.setIdentityM(launcherPose, 0)
-            Matrix.rotateM(launcherPose, 0, home.targetYaw, 0f, 1f, 0f)
-            Matrix.rotateM(launcherPose, 0, home.targetPitch, 1f, 0f, 0f)
+            val yaw = deg(atan2(headNow[8], headNow[10]))
+            val pitch = deg(asin((-headNow[9]).coerceIn(-1f, 1f))).coerceIn(-22f, 22f)
+            positionLauncher(yaw, pitch, 2f)
             home.settle(); tabs.settle(); status.settle()
             centerPending = !poseReady
         }
-        home.update(ease, eye, launcherPose)
-        tabs.update(ease, eye, launcherPose, -.86f)
-        status.update(ease, eye, launcherPose, .84f)
-        if (voicePanel.visible && voiceState == null && voiceDictationDraft == null && now > voiceCardUntil) {
-            voicePanel.visible = false
+        if (home.visible && grabbing && pressed?.panel === tabs) drag()
+        val origin = if (launcherMoved) launcherOrigin else eye
+        home.update(ease, origin, launcherPose)
+        tabs.update(ease, origin, launcherPose, -.86f)
+        status.update(ease, origin, launcherPose, .84f)
+        if (voiceCardUntil != 0L && now >= voiceCardUntil) {
+            voiceCardUntil = 0L
+            rebuildVoicePanel()
         }
         if (voiceClarifyTargets.isNotEmpty() && now > voiceClarifyUntil) {
             clearClarification()
         }
         if (voicePanel.visible || voicePanel.alpha > .01f) {
-            voicePanel.update(ease, eye, headNow, -.66f)
+            voiceClock += dt
+            val level = if (voiceMeterActive) voiceInputLevel else 0f
+            val rate = if (level > voiceLevel) 24f else 8f
+            voiceLevel += (level - voiceLevel) * (1f - exp(-dt * rate))
+            voicePanel.update(ease, eye, headNow, if (home.visible) voiceOffset else -.74f)
         }
         for (p in listOf(toast, darkPrompt, scan, tutorialPanel, wrist)) p.update(ease, eye)
         darkPrompt.visible = darkPromptVisible && !scanning && !locating && !tutorial.active
@@ -4228,6 +4370,10 @@ class Scene(
         glUniform1f(program["uRadius"], e.radius)
         glUniform1f(program["uAlpha"], alpha)
         glUniform1f(program["uHover"], e.hover)
+        if (e.mode == Shaders.VOICE) {
+            glUniform4f(program["uVoice"], voiceClock, voiceLevel,
+                if (voiceMeterActive) 1f else 0f, if (voiceWorking) 1f else 0f)
+        }
         if (e.mode == Shaders.RING) glUniform1f(program["uParam"], if (tutorial.active && tutorial.step == TutorialController.Step.AIM_TARGET) tutorial.progress.coerceAtLeast(0.05f) else 1f)
         glUniform4fv(program["uColor"], 1, e.color, 0)
         val h = hit
@@ -4393,8 +4539,8 @@ class Scene(
             return Triple(yaw, pitch, d.coerceAtMost(Room.MAX_DISTANCE - 0.5f))
         }
 
-        // At 2 m allow room for the full grid, the status strip and the bottom tabs.
-        internal fun launcherScale(x: Float, y: Float) = minOf(1f, x / .46f, y / .52f).coerceAtLeast(.1f)
+        // At 2 m allow room for the full grid, status strip and grab area below the tabs.
+        internal fun launcherScale(x: Float, y: Float) = minOf(1f, x / .46f, y / .55f).coerceAtLeast(.1f)
 
         fun slot(i: Int): Pair<Float, Float> = when {
             i < 4 -> (i - 1.5f) * 0.32f to 0.345f

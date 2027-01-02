@@ -252,13 +252,14 @@ void main(){
     const val GLASS = 2
     const val SHADOW = 3
     const val RING = 4
+    const val VOICE = 5
 
     fun quadF(external: Boolean) = """#version 300 es
 ${if (external) "#extension GL_OES_EGL_image_external_essl3 : require" else ""}
 precision highp float;
 in vec2 vP; in vec2 vUv; in vec3 vW; out vec4 o;
 uniform int uMode; uniform vec2 uSize; uniform float uRadius, uAlpha, uHover, uParam, uPad, uFade;
-uniform vec4 uColor; uniform vec2 uHit; uniform mat4 uTexM;
+uniform vec4 uColor; uniform vec4 uVoice; uniform vec2 uHit; uniform mat4 uTexM;
 uniform ${if (external) "samplerExternalOES" else "sampler2D"} uTex;
 uniform sampler2D uEnv; uniform int uCamera; uniform vec2 uCamTan; uniform mat4 uHeadInv;
 uniform int uFlip; uniform int uMirror; uniform mat3 uCamReproj;
@@ -298,6 +299,36 @@ void main(){
     float ring = smoothstep(R*0.72-w,R*0.72,r)*(1.0-smoothstep(R-w,R,r));
     float a = atan(vP.x,vP.y)/(2.0*PI); a = a<0.0?a+1.0:a;
     o = vec4(uColor.rgb, ring*(a<uParam?1.0:0.22)*uColor.a*uAlpha); return;
+  }
+  if(uMode==$VOICE){
+    // One quad per eye. The moving light stays behind the stationary prism.
+    float time = uVoice.x;
+    float level = uVoice.y;
+    float listening = uVoice.z;
+    float working = uVoice.w;
+    vec2 p = vP / b.x;
+    float r = length(p);
+    float phase = time * (1.8 + listening * 2.7);
+    float pulse = 0.5 + 0.5 * sin(phase);
+    float radius = 0.61 + 0.022 * pulse + listening * (0.02 * pulse + 0.06 * level);
+    float edge = r - radius;
+    float feather = max(fwidth(r), 0.006);
+    float disc = 1.0 - smoothstep(-feather, feather, edge);
+    float glow = exp(-max(edge, 0.0) * 8.0) * (1.0 - smoothstep(0.82, 1.0, r));
+    vec2 light = vec2(cos(time * 3.4), sin(time * 3.4));
+    float sweep = pow(max(dot(p / max(r, 0.001), light), 0.0), 6.0);
+    float rim = exp(-abs(edge) * 37.0);
+    vec3 tint = uColor.rgb;
+    vec3 base = mix(vec3(0.035, 0.09, 0.22), tint, 0.4 + 0.22 * p.y);
+    base += vec3(0.28, 0.37, 0.45) * exp(-dot(p - vec2(-0.18, 0.22), p - vec2(-0.18, 0.22)) * 7.0);
+    base += rim * (0.55 + working * sweep * 0.85);
+    vec4 logo = image(clamp(p * 1.12 + 0.5, 0.0, 1.0));
+    base = base * (1.0 - logo.a) + logo.rgb;
+    float wave = listening * exp(-abs(edge - 0.045 - level * 0.13) * 50.0);
+    float orbit = working * sweep * exp(-abs(edge - 0.055) * 38.0);
+    float halo = glow * (0.20 + 0.12 * pulse + 0.34 * level + 0.28 * working * sweep);
+    o = vec4(mix(tint + wave * 0.6 + orbit, base, disc), max(disc, halo + wave * 0.45 + orbit) * uAlpha);
+    return;
   }
   if(uMode==$IMAGE){ vec4 t=image(vUv); ${if (external) "" else "if(t.a>0.001) t.rgb/=t.a;"} c = t*uColor; }
   if(uMode==$GLASS){

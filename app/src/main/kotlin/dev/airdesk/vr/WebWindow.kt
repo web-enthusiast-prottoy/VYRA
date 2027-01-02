@@ -266,7 +266,7 @@ class WebWindow(
     private var deadZone = 26f
 
     override fun touchDown(u: Float, v: Float, hand: Boolean) {
-        deadZone = if (hand) 42f else 24f
+        deadZone = if (hand) 12f else 24f
         downTime = SystemClock.uptimeMillis()
         startX = (u * pixelW).coerceIn(0f, pixelW - 1f)
         startY = (v * pixelH).coerceIn(0f, pixelH - 1f)
@@ -293,7 +293,8 @@ class WebWindow(
         dragging = false
     }
 
-    override fun touchUp() {
+    override fun touchUp(allowTap: Boolean) {
+        if (!dragging && !allowTap) return touchCancel()
         val wasDrag = dragging
         val x = if (wasDrag) lastX else startX
         val y = if (wasDrag) lastY else startY

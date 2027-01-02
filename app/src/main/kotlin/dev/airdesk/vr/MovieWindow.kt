@@ -213,8 +213,18 @@ class MovieWindow(
         pixelH = h
     }
 
+    private var tapU = 0f
+    private var tapV = 0f
+
     override fun touchDown(u: Float, v: Float, hand: Boolean) {
-        if (closed) return
+        tapU = u
+        tapV = v
+    }
+
+    override fun touchUp(allowTap: Boolean) {
+        if (closed || !allowTap) return
+        val u = tapU
+        val v = tapV
         if (v > 0.88f && durationMs > 0L) {
             val seekMs = (u.coerceIn(0f, 1f) * durationMs).toLong()
             activity.runOnUiThread {

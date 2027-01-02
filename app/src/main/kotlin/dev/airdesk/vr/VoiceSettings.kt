@@ -15,7 +15,14 @@ class VoiceSettings(context: Context) {
 
     var enabled: Boolean
         get() = prefs.voiceEnabled && microphoneGranted
-        set(value) { prefs.voiceEnabled = value && microphoneGranted }
+        set(value) {
+            prefs.voiceEnabled = value && microphoneGranted
+            if (!prefs.voiceEnabled) prefs.voiceWake = false
+        }
+
+    var wake: Boolean
+        get() = enabled && prefs.voiceWake
+        set(value) { prefs.voiceWake = value && enabled }
 
     var continuous: Boolean
         get() = prefs.voiceContinuous

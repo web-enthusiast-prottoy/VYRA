@@ -35,6 +35,9 @@ class PinchDetector(private val sink: Sink) {
     private var ready = false
     private var down = false
     private var closedFrames = 0
+    private var firstContact: FloatArray? = null
+    @Volatile var motionReliable = false
+        private set
     private var openFrames = 0
     private var approaching = false
     private var releasedAt = -1L
@@ -54,7 +57,7 @@ class PinchDetector(private val sink: Sink) {
 
     @Synchronized fun setThreshold(close: Float) {
         if (!close.isFinite()) return
-        closeThreshold = close.coerceIn(0.05f, 0.45f)
+        closeThreshold = close.coerceIn(0.05f, MAX_CLOSE)
         openThreshold = closeThreshold + tapMarginFor(closeThreshold)
     }
 
@@ -73,11 +76,10 @@ class PinchDetector(private val sink: Sink) {
         val save = saveCalibration ?: return
         if (currentContacts < 2 || observedOpen < CALIBRATION_OPEN) return
         calibContacts += currentContact
-        // Use median of collected contacts once >= 1 sample; finalize immediately or after 3 samples.
+        // Learn from the contact itself. A wide open hand must not inflate the release margin.
         val sorted = calibContacts.sorted()
         val refContact = sorted[sorted.size / 2]
-        val margin = ((observedOpen - refContact) * 0.16f).coerceIn(0.04f, 0.10f)
-        val pct = ((refContact + margin).coerceIn(0.06f, 0.36f) * 100).roundToInt()
+        val pct = ((refContact + .03f).coerceIn(.07f, MAX_CLOSE) * 100).roundToInt()
         setThreshold(pct / 100f)
         if (calibContacts.size >= 3) saveCalibration = null
         save(pct)
@@ -104,6 +106,7 @@ class PinchDetector(private val sink: Sink) {
         imageGap: Float = gap,
         nowMs: Long = System.nanoTime() / 1_000_000,
         curled: Boolean = false,
+        contactPossible: Boolean = true,
     ) {
         if (nowMs < lastSeen) return
         if (!gap.isFinite() || !imageGap.isFinite() || gap < 0f || imageGap < 0f ||
@@ -131,8 +134,8 @@ class PinchDetector(private val sink: Sink) {
         histTimes[histCount % histGaps.size] = nowMs
         histCount++
 
-        val learning = saveCalibration != null && observedOpen >= CALIBRATION_OPEN && imageGap < 0.26f
-        val close = if (learning) maxOf(0.32f, closeThreshold) else closeThreshold
+        val learning = saveCalibration != null && observedOpen >= CALIBRATION_OPEN
+        val close = if (learning) MAX_CLOSE else closeThreshold
         val open = when {
             holding -> maxOf(closeThreshold + 0.18f, 0.34f)
             saveCalibration != null -> maxOf(openThreshold, 0.35f)
@@ -140,15 +143,15 @@ class PinchDetector(private val sink: Sink) {
         }
 
         if (!down && !curled && fused >= open) ready = true
-        val canEngage = !curled && seenFrames >= MIN_SEEN && ready
+        val canEngage = contactPossible && !curled && seenFrames >= MIN_SEEN && ready
         val repeatTap = releasedAt >= 0 && nowMs - releasedAt in 20L..500L &&
             fused <= close && lastGap - fused >= 0.045f
-        val fast = canEngage && (approaching || repeatTap) && narrowing &&
+        val fast = canEngage && (approaching || repeatTap) && narrowing && imageGap <= .075f &&
             imageGap <= close && gap <= close + .12f && fused <= close
         // The image can show contact while the depth estimate is slightly high.
         // Require two observations in this band, unless a crisp downward approach/repeat-tap hits contact.
-        val contact = fused <= close ||
-            (imageGap <= close && gap <= close + .14f && fused <= close + .025f)
+        val contact = imageGap <= close && (fused <= close ||
+            (gap <= close + .155f && fused <= close + .025f))
         approaching = !down && !curled && narrowing && !contact && fused < WIDE_OPEN
 
         lastSeen = nowMs
@@ -158,6 +161,10 @@ class PinchDetector(private val sink: Sink) {
             if (!curled && fused >= CALIBRATION_OPEN) observedOpen = maxOf(observedOpen, fused.coerceAtMost(FAR))
             closedFrames = if (canEngage && contact) closedFrames + 1 else 0
         }
+        // Remember where the fingers met. A fast stroke can already be moving by
+        // the confirmation frame, especially with 15–30 Hz tracking.
+        if (!down && closedFrames == 1 && !fast) firstContact = tips.copyOf()
+        if (closedFrames == 0) firstContact = null
         val press = !down && canEngage && (closedFrames >= REQUIRED_CLOSE_FRAMES || fast)
         val progress = if (curled && !down) 0f else ((FAR - fused) / (FAR - close)).coerceIn(0f, if (down || press) 1f else 0.99f)
         if (press) {
@@ -165,8 +172,15 @@ class PinchDetector(private val sink: Sink) {
             holding = false
             ready = false
         }
-        sink.onObservation(tips, progress, depth, palm, press)
-        if (!curled && contact) {
+        motionReliable = !curled && (contactPossible && contact ||
+            imageGap < openThreshold && fused < openThreshold + .04f)
+        val origin = if (press && closedFrames >= REQUIRED_CLOSE_FRAMES) firstContact else null
+        if (origin != null) {
+            sink.onObservation(origin, progress, depth, palm, true)
+            firstContact = null
+        }
+        sink.onObservation(tips, progress, depth, palm, press && origin == null)
+        if (!curled && contactPossible && contact) {
             currentContact = if (currentContacts == 0) fused else 0.70f * currentContact + 0.30f * fused
             currentContacts++
         } else if (!down) {
@@ -178,7 +192,7 @@ class PinchDetector(private val sink: Sink) {
             val separated = fused >= open && imageGap >= closeThreshold + .028f
             openFrames = if (separated) openFrames + 1 else 0
             val decisive = maxOf(open + 0.05f, closeThreshold * 1.65f).coerceAtMost(WIDE_OPEN)
-            val quickRelease = !holding && separated && imageGap >= decisive && gap >= open
+            val quickRelease = separated && imageGap >= decisive && gap >= open
             if (openFrames >= REQUIRED_OPEN_FRAMES || quickRelease) {
                 down = false
                 holding = false
@@ -214,6 +228,8 @@ class PinchDetector(private val sink: Sink) {
         if (lastSeen >= 0) sink.onHandLost()
         lastSeen = -1L
         lastGap = -1f
+        firstContact = null
+        motionReliable = false
         seenFrames = 0
         ready = false
         down = false
@@ -230,7 +246,8 @@ class PinchDetector(private val sink: Sink) {
     }
 
     companion object {
-        const val DEFAULT_CLOSE = 0.10f
+        const val DEFAULT_CLOSE = .09f
+        const val MAX_CLOSE = .14f
         private fun tapMarginFor(close: Float) = 0.055f + 0.075f * close
         val DEFAULT_OPEN = DEFAULT_CLOSE + tapMarginFor(DEFAULT_CLOSE)
         private const val TRACKING_TIMEOUT = 240L

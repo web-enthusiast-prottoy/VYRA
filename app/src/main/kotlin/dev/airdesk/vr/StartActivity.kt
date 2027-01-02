@@ -37,6 +37,8 @@ class StartActivity : ComponentActivity() {
     private lateinit var voice: VoiceSettings
     private val voiceHandler = Handler(Looper.getMainLooper())
     private var testEngine: VoiceEngine? = null
+    private var previewReplies: VoiceReplies? = null
+    private var replyStatus: TextView? = null
     private var testSession = 0
     private var testMessage = ""
     private var voiceStatus: TextView? = null
@@ -176,6 +178,8 @@ class StartActivity : ComponentActivity() {
 
     private fun render() {
         voiceStatus = null
+        replyStatus = null
+        voiceHandler.removeCallbacks(refreshReply)
         voiceHandler.removeCallbacks(refreshDownload)
         savePc?.invoke()
         savePc = null
@@ -619,6 +623,8 @@ class StartActivity : ComponentActivity() {
                         render()
                     })
                 }
+                if (VoiceReplyDownloads.progress != null ||
+                    VoiceReplyModels.installed(VoiceReplyModels.dir(this@StartActivity))) addReplyPack(this)
                 return@categoryCard
             }
 
@@ -635,13 +641,26 @@ class StartActivity : ComponentActivity() {
                     }
                     .show()
             })
+            if (enabled) {
+                addView(toggleRow("Hey VYRA", voice.wake) { voice.wake = it })
+                addView(body("Keeps the mic listening locally while VR is in focus. Say “Hey VYRA” to give a command."))
+                addView(divider())
+                addView(toggleRow("V sign for voice", prefs.voiceGesture) { prefs.voiceGesture = it })
+                addView(body("With hand tracking on, spread your index and middle fingers in a V for half a second. Fold the other fingers."))
+                addView(divider())
+            }
             addView(toggleRow("Continuous conversation", voice.continuous) { voice.continuous = it })
             addView(body("Tap the mic for one command or the waveform for a conversation. Press Back to stop."))
             addView(divider())
             addView(toggleRow("Assistant cursor", prefs.voiceCursor) { prefs.voiceCursor = it })
             addView(divider())
-            addView(toggleRow("Spoken replies · one command", voice.spoken) { voice.spoken = it })
-            addView(body("Uses an installed offline English voice. Conversations stay silent to prevent echo."))
+            addView(toggleRow("Spoken replies", voice.spoken) {
+                voice.spoken = it
+                if (!it) previewReplies?.close()
+            })
+            addView(body("Single commands can use an offline voice. Replies stay silent while the mic is open."))
+            addReplyPack(this)
+            addView(divider())
             addView(body("Voice stays on your device. Searches send your query to Google or YouTube."))
             if (enabled) {
                 voiceStatus = body(testMessage).also {
@@ -654,7 +673,7 @@ class StartActivity : ComponentActivity() {
                     render()
                 }, params(bottom = 8))
             }
-            addView(actionPill("Remove Model") {
+            addView(actionPill("Remove speech recognition model") {
                 stopVoiceTest()
                 AlertDialog.Builder(this@StartActivity)
                     .setTitle("Remove voice model?")
@@ -669,6 +688,54 @@ class StartActivity : ComponentActivity() {
                     }
                     .show()
             })
+        }
+    }
+
+    private fun addReplyPack(parent: LinearLayout) = with(parent) {
+        val dir = VoiceReplyModels.dir(this@StartActivity)
+        val pack = VoiceReplyDownloads
+        if (pack.progress != null) {
+            replyStatus = body(replyProgress()).also { addView(it) }
+            addView(actionPill("Cancel voice download") { pack.cancel() }, params(bottom = 8))
+            voiceHandler.postDelayed(refreshReply, 250)
+        } else if (VoiceReplyModels.installed(dir)) {
+            addView(body("Natural English voice · Installed"))
+            addView(actionPill("Preview voice") {
+                stopVoiceTest()
+                render()
+                previewReplies = VoiceReplies(applicationContext).also {
+                    it.speak("Your workspace is ready.")
+                }
+            }, params(bottom = 8))
+            addView(actionPill("Remove English voice") {
+                previewReplies?.close()
+                if (!VoiceReplyModels.remove(dir)) {
+                    Toast.makeText(this@StartActivity, "Could not remove the voice", Toast.LENGTH_LONG).show()
+                }
+                render()
+            }, params(bottom = 8))
+        } else {
+            addView(body("Add a natural English voice. Bengali replies use an installed offline Android voice."))
+            pack.error?.let { addView(body(it)) }
+            val size = "%.1f MiB".format(VoiceReplyModels.downloadBytes / 1_048_576.0)
+            val action = if (pack.error == null) "Download voice" else "Retry voice download"
+            addView(actionPill("$action · $size") {
+                pack.start(dir)
+                render()
+            }, params(bottom = 8))
+        }
+    }
+
+    private fun replyProgress() = if (VoiceReplyDownloads.cancelling) "Cancelling…"
+        else "Downloading English voice · ${VoiceReplyDownloads.progress ?: 100}%"
+
+    private val refreshReply = object : Runnable {
+        override fun run() {
+            if (VoiceReplyDownloads.progress == null) render()
+            else {
+                replyStatus?.text = replyProgress()
+                voiceHandler.postDelayed(this, 250)
+            }
         }
     }
 
@@ -690,6 +757,7 @@ class StartActivity : ComponentActivity() {
     }
 
     private fun startVoiceTest() {
+        previewReplies?.close()
         if (!voice.enabled || !voice.ready) return
         val session = ++testSession
         fun update(message: String, finished: Boolean) {
@@ -729,6 +797,8 @@ class StartActivity : ComponentActivity() {
     }
 
     private fun stopVoiceTest(message: String = "") {
+        previewReplies?.close()
+        previewReplies = null
         testMessage = message
         val engine = testEngine ?: return
         ++testSession

@@ -194,10 +194,10 @@ class MacWindow(
         dragging = false
     }
 
-    override fun touchUp() {
+    override fun touchUp(allowTap: Boolean) {
         if (!controlEnabled) return
         if (dragging) link?.event("up", lastU, lastV, 0)
-        else link?.event("click", startU, startV, 0)
+        else if (allowTap) link?.event("click", startU, startV, 0)
         dragging = false
     }
 

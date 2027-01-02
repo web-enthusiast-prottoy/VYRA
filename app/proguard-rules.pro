@@ -30,4 +30,7 @@
 -keep class com.google.ar.core.** { *; }
 -dontwarn com.google.ar.**
 
+# ONNX Runtime's JNI bridge looks up its Java classes and methods by name.
+-keep class ai.onnxruntime.** { *; }
+
 -renamesourcefileattribute SourceFile
